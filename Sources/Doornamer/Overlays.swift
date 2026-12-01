@@ -66,7 +66,7 @@ private struct LabelBadge: View, Equatable {
     private lazy var missionEvents = MissionControlEvents { [weak self] entered in
         guard let self, !self.quiet else { return }
         if entered {
-            self.session.enter()
+            self.session.enter(at: ProcessInfo.processInfo.systemUptime)
         } else {
             self.session.exit(at: ProcessInfo.processInfo.systemUptime)
             self.hideLabels()
@@ -96,12 +96,10 @@ private struct LabelBadge: View, Equatable {
         timer = next
     }
 
-    // A click can also add, remove or drag a space. Hide promptly, then allow
-    // stable rows to return if the Dock actually remains in Mission Control.
-    func missionInteraction() {
+    func missionLayoutChanged() {
         guard missionVisible else { return }
-        session.interaction(at: ProcessInfo.processInfo.systemUptime)
-        hideLabels()
+        session.layoutChanged()
+        schedule(0)
     }
 
     private func syncMissionUI() {
@@ -109,7 +107,7 @@ private struct LabelBadge: View, Equatable {
             if clickMonitor == nil {
                 clickMonitor = NSEvent.addGlobalMonitorForEvents(matching:
                     [.leftMouseDown, .rightMouseDown, .beginGesture]) { [weak self] _ in
-                        self?.missionInteraction()
+                        self?.missionLayoutChanged()
                 }
             }
             strip.orderOut(nil); tag.orderOut(nil)
@@ -132,12 +130,17 @@ private struct LabelBadge: View, Equatable {
         if lastPresentation != model.prefs.presentation || !model.prefs.switchTag { tag.orderOut(nil) }
         lastPresentation = model.prefs.presentation
         if strip.isVisible, let screen = stripDisplay { showStrip(on: screen) }
+        let currentIDs = Set(model.spaces.map(\.id))
+        for key in Array(labels.keys) where !currentIDs.contains(key) {
+            labels.removeValue(forKey: key)?.orderOut(nil)
+            labelContents.removeValue(forKey: key)
+        }
         if !model.prefs.missionLabels || model.prefs.presentation { hideLabels() }
         if missionVisible { schedule(0) } else { updateNotch() }
     }
     private func hideLabels() {
         labelExpiry?.cancel(); labelExpiry = nil
-        labels.values.forEach { $0.orderOut(nil) }; labels.removeAll(); labelContents.removeAll()
+        for panel in labels.values where panel.isVisible { panel.orderOut(nil) }
     }
     private func scan() {
         guard !quiet else { return }
@@ -167,24 +170,19 @@ private struct LabelBadge: View, Equatable {
                                                     started: now, time: ProcessInfo.processInfo.systemUptime) {
                     if self.missionVisible != wasVisible { self.syncMissionUI() }
                     self.drawLabels(stable)
+                    self.schedule(self.session.open ? 1.0 / 30.0 : 0.32)
+                } else {
+                    self.schedule(0)
                 }
-                self.schedule(self.session.open ? 1.0 / 30.0 : 0.32)
             }
         }
     }
 
     private func drawLabels(_ rows: MissionLabelSession.Rows) {
         let prefs = model.prefs
-        // A key or mouse release that opened the overview can arrive after the first
-        // layout. Only genuine dismissal input should tear down already-visible panels.
-        let escapeDown = CGEventSource.keyState(.combinedSessionState, key: 53)
         guard !rows.isEmpty, model.access, prefs.missionLabels, !prefs.presentation,
               let primary = NSScreen.screens.first else {
             hideLabels()
-            return
-        }
-        if escapeDown || NSEvent.pressedMouseButtons != 0 {
-            if !labels.isEmpty { missionInteraction() }
             return
         }
         var keep: Set<UInt64> = []
@@ -205,7 +203,7 @@ private struct LabelBadge: View, Equatable {
             let y = rect.height < height * 1.6 ? rect.midY - height / 2 : (prefs.labelInside ? rect.minY + 3 : rect.minY - height)
             let frame = CGRect(x: rect.midX - width/2, y: y + CGFloat(prefs.labelOffset), width: width, height: height).integral
             // AppKit can clamp a partially off-screen panel during the exit slide.
-            guard screen.frame.contains(frame), screen.frame.contains(rect) else { continue }
+            guard !rect.isEmpty, screen.frame.contains(frame), screen.frame.contains(rect) else { continue }
             keep.insert(space.id)
             let panel = labels[space.id] ?? PassivePanel()
             labels[space.id] = panel
@@ -218,12 +216,12 @@ private struct LabelBadge: View, Equatable {
             }
             if !panel.isVisible { toShow.append(panel) }
         }
-        for key in Array(labels.keys) where !keep.contains(key) {
-            labels.removeValue(forKey: key)?.orderOut(nil); labelContents.removeValue(forKey: key)
+        for (key, panel) in labels where !keep.contains(key) && panel.isVisible {
+            panel.orderOut(nil)
         }
         for panel in toShow { panel.orderFrontRegardless() }
         labelExpiry?.cancel()
-        if !labels.isEmpty {
+        if !keep.isEmpty {
             let expiry = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 let wasOpen = self.session.open

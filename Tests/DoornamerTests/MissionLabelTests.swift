@@ -13,9 +13,34 @@ final class MissionLabelTests: XCTestCase {
         return session.sample(rows, surface: surface, generation: ticket, started: time - age, time: time)
     }
     private func open() {
-        session.enter()
-        XCTAssertEqual(read(row, at: 0), [:])
+        session.enter(at: 0)
+        XCTAssertEqual(read(row, at: 0), row)
         XCTAssertEqual(read(row, at: 0.18), row)
+    }
+
+    func testFirstConfirmedGeometryIsReadyWithoutATimer() {
+        XCTAssertEqual(read(row, at: 0, age: 0.012), row)
+    }
+
+    func testOpenNotificationKeepsPollingThroughAnInitiallyEmptyLayout() {
+        session.enter(at: 0)
+        XCTAssertEqual(read([:], at: 0.01, surface: false), [:])
+        XCTAssertTrue(session.open)
+        XCTAssertEqual(read([:], at: 0.05, surface: true), [:])
+        XCTAssertTrue(session.open)
+        XCTAssertEqual(read(row, at: 0.08), row)
+    }
+
+    func testSwitchKeepsVisibleRowsThroughAnInFlightRead() {
+        open()
+        let old = session.generation
+        session.layoutChanged()
+        XCTAssertNil(read(row, at: 0.21, generation: old))
+        XCTAssertEqual(session.whileWaiting(surface: true, time: 0.22), row)
+        XCTAssertEqual(read([:], at: 0.23), row)
+        XCTAssertEqual(read(row, at: 0.25), row)
+        session.exit(at: 0.26)
+        XCTAssertEqual(read(row, at: 0.3), [:])
     }
 
     func testEntrancePausesAndExpansionRevealOnlyOnce() {
@@ -60,7 +85,7 @@ final class MissionLabelTests: XCTestCase {
     func testMissingTilesExpirePerDisplayWithoutRenewingOnEachWatchdog() {
         let upper: Rows = [2: [CGRect(x: 20, y: -200, width: 80, height: 50)]]
         let both = row.merging(upper) { first, _ in first }
-        XCTAssertEqual(read(both, at: 0), [:])
+        XCTAssertEqual(read(both, at: 0), both)
         XCTAssertEqual(read(both, at: 0.18), both)
         XCTAssertEqual(read(upper, at: 0.36), both)
         XCTAssertEqual(session.whileWaiting(surface: true, time: 0.58), both)
@@ -79,9 +104,9 @@ final class MissionLabelTests: XCTestCase {
         XCTAssertEqual(read(row, at: 0.25), [:])
         XCTAssertEqual(read(row, at: 0.8), [:])
         XCTAssertFalse(session.open)
-        XCTAssertEqual(read([:], at: 1), [:])
+        XCTAssertEqual(read([:], at: 1, surface: false), [:])
         XCTAssertFalse(session.tracking)
-        XCTAssertEqual(read(row, at: 2), [:])
+        XCTAssertEqual(read(row, at: 2), row)
         XCTAssertEqual(read(row, at: 2.20), row)
     }
 
@@ -95,13 +120,31 @@ final class MissionLabelTests: XCTestCase {
         XCTAssertFalse(session.open)
     }
 
+    func testExitDoesNotReshowWhenTheDockRebuildsItsRowDuringDismissal() {
+        open()
+        session.exit(at: 0.2)
+        XCTAssertEqual(read([:], at: 0.7), [:])
+        XCTAssertEqual(read(row, at: 0.73), [:])
+        XCTAssertEqual(read([:], at: 0.8, surface: false), [:])
+        XCTAssertEqual(read(row, at: 0.9, surface: false), [:])
+        XCTAssertEqual(read(row, at: 1.2), row)
+    }
+
+    func testEarlyOpenWithoutRowsEventuallyReturnsToIdle() {
+        session.enter(at: 1)
+        XCTAssertEqual(read([:], at: 1.04, surface: nil), [:])
+        XCTAssertTrue(session.tracking)
+        XCTAssertEqual(read([:], at: 1.6, surface: false), [:])
+        XCTAssertFalse(session.tracking)
+    }
+
     func testImmediateReentryDoesNotAcceptPriorVisit() {
         open()
         let old = session.generation
         session.exit(at: 0.19)
-        session.enter()
+        session.enter(at: 1)
         XCTAssertNil(read(row, at: 1, generation: old))
-        XCTAssertEqual(read(row, at: 1.01), [:])
+        XCTAssertEqual(read(row, at: 1.01), row)
         XCTAssertEqual(read(row, at: 1.22), row)
     }
 
@@ -110,7 +153,7 @@ final class MissionLabelTests: XCTestCase {
         XCTAssertEqual(read(row, at: 0.20, surface: false), [:])
         XCTAssertEqual(read(row, at: 0.3, surface: false), [:])
         // The new compositor surface distinguishes a rapid reopen even without an AX notification.
-        XCTAssertEqual(read(row, at: 0.35), [:])
+        XCTAssertEqual(read(row, at: 0.35), row)
         XCTAssertEqual(read(row, at: 0.54), row)
     }
 
@@ -119,25 +162,26 @@ final class MissionLabelTests: XCTestCase {
         XCTAssertEqual(read(row, at: 0.18, surface: false), row)
         session.exit(at: 0.19)
         XCTAssertEqual(read(row, at: 1, surface: false), [:])
-        session.enter()
+        session.enter(at: 1.1)
         XCTAssertEqual(read(row, at: 1.1, surface: nil), [:])
         XCTAssertEqual(read(row, at: 1.28, surface: nil), row)
     }
 
-    func testClickThatKeepsMissionControlOpenCanRecover() {
+    func testMultipleInputsDoNotHideAnOpenRow() {
         open()
         let old = session.generation
-        session.interaction(at: 1)
+        session.layoutChanged()
         XCTAssertNil(read(row, at: 1.01, generation: old))
-        XCTAssertEqual(read(row, at: 1.02), [:])
-        XCTAssertEqual(read(row, at: 1.18), [:])
+        XCTAssertEqual(read(row, at: 1.02), row)
+        session.layoutChanged()
+        XCTAssertEqual(read(row, at: 1.18), row)
         XCTAssertEqual(read(row, at: 1.41), row)
     }
 
     func testMovingOnlyOneDisplayKeepsTheOtherRowInPlace() {
         let top = CGRect(x: -140, y: -990, width: 90, height: 54)
         var both = row; both[2] = [top]
-        XCTAssertEqual(read(both, at: 0), [:])
+        XCTAssertEqual(read(both, at: 0), both)
         XCTAssertEqual(read(both, at: 0.18), both)
         for i in 1...5 {
             both[2] = [top.offsetBy(dx: 0, dy: CGFloat(i * 7))]
@@ -155,7 +199,7 @@ final class MissionLabelTests: XCTestCase {
     func testSlowSampleCannotPaintAnOldCoordinate() {
         open()
         XCTAssertEqual(read(row, at: 1, age: 0.5), [:])
-        XCTAssertEqual(read(row, at: 1.02), [:])
+        XCTAssertEqual(read(row, at: 1.02), row)
         XCTAssertEqual(read(row, at: 1.22), row)
     }
 }

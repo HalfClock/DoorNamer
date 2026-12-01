@@ -9,27 +9,28 @@ struct MissionLabelSession {
     // A late AX read must not move a panel. A known-good position can live longer while
     // WindowServer independently confirms that Mission Control is still on screen.
     static let maximumHold: TimeInterval = 0.75
-    private static let entrySettle: TimeInterval = 0.16
     private struct RowAnchor {
         var frames: [CGRect?]
-        var since: TimeInterval
         var lastFresh: TimeInterval
         var presented = false
     }
     private var lastSurface: Bool?
-    private var hiddenUntil: TimeInterval = 0
+    private var expectingRowsUntil: TimeInterval = 0
+    private var exitGuardUntil: TimeInterval = 0
+    private var sawSurface = false
     private var anchors: [CGDirectDisplayID: RowAnchor] = [:]
     private(set) var generation: UInt64 = 0
     var open: Bool { phase == .open }
     var tracking: Bool { phase != .outside }
 
-    mutating func enter() {
+    mutating func enter(at time: TimeInterval) {
         guard !open else { return }
         reset()
         phase = .open
+        expectingRowsUntil = time + 0.5
     }
     mutating func exit(at time: TimeInterval) {
-        hiddenUntil = time + 0.4
+        exitGuardUntil = time + 0.4
         generation &+= 1
         anchors.removeAll()
         phase = .exiting
@@ -39,20 +40,27 @@ struct MissionLabelSession {
         phase = .outside
         anchors.removeAll()
         lastSurface = nil
-        hiddenUntil = 0
+        expectingRowsUntil = 0
+        exitGuardUntil = 0
     }
-    mutating func interaction(at time: TimeInterval) {
+
+    // Gestures and desktop changes invalidate an outstanding read, not the displayed layout.
+    mutating func layoutChanged() {
         guard open else { return }
         generation &+= 1
-        hiddenUntil = time + 0.4
-        anchors.removeAll()
     }
 
     /// nil means a superseded read; an empty result means remove visible panels now.
     mutating func sample(_ rows: Rows, surface: Bool?, generation requested: UInt64,
                          started: TimeInterval, time: TimeInterval) -> Rows? {
         guard generation == requested else { return nil }
+        if surface == true { sawSurface = true }
         if rows.isEmpty {
+            if phase == .exiting {
+                if surface == false { lastSurface = false }
+                if surface != true && time >= exitGuardUntil { reset() }
+                return [:]
+            }
             if open, surface == true {
                 lastSurface = true
                 return visibleRows(at: time)
@@ -60,17 +68,17 @@ struct MissionLabelSession {
             if open, lastSurface == true, surface == false {
                 lastSurface = false
                 exit(at: time)
-            } else if phase != .exiting || time >= hiddenUntil {
+            } else if !open || time >= expectingRowsUntil {
                 reset()
             }
             return [:]
         }
+        if phase == .outside, sawSurface, surface == false { return [:] }
         let previousSurface = lastSurface
         if let surface { lastSurface = surface }
         if phase == .exiting {
             // A quick reopen can skip the empty AX tree between consecutive visits.
             guard previousSurface == false && surface == true else { return [:] }
-            hiddenUntil = 0
         }
         if previousSurface == true && surface == false { exit(at: time); return [:] }
         phase = .open
@@ -78,6 +86,7 @@ struct MissionLabelSession {
             return whileWaiting(surface: surface, time: time)
         }
 
+        expectingRowsUntil = 0
         anchors = anchors.filter { display, anchor in
             time < anchor.lastFresh + Self.maximumHold && (rows[display] != nil || surface == true)
         }
@@ -88,15 +97,15 @@ struct MissionLabelSession {
                     // One unavailable tile is not a new desktop arrangement. Do not refresh its expiry.
                     continue
                 }
-                if !Self.sameRow(anchor.frames, frames) {
-                    anchor.frames = frames
-                    anchor.since = time
-                }
+                let matched = Self.sameRow(anchor.frames, frames)
+                if !matched { anchor.frames = frames }
                 anchor.lastFresh = time
-                if time >= hiddenUntil && time - anchor.since >= Self.entrySettle { anchor.presented = true }
+                anchor.presented = anchor.presented || surface == true || matched
                 anchors[display] = anchor
             } else {
-                anchors[display] = RowAnchor(frames: frames, since: time, lastFresh: time)
+                // A fresh frame backed by the native overview surface is ready to draw.
+                // Without that signal, require matching geometry on the following read.
+                anchors[display] = RowAnchor(frames: frames, lastFresh: time, presented: surface == true)
             }
         }
         return visibleRows(at: time)
@@ -114,7 +123,7 @@ struct MissionLabelSession {
     }
 
     private func visibleRows(at time: TimeInterval) -> Rows {
-        guard open, time >= hiddenUntil else { return [:] }
+        guard open else { return [:] }
         return anchors.compactMapValues { anchor in
             anchor.presented && time < anchor.lastFresh + Self.maximumHold ? anchor.frames : nil
         }

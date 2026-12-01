@@ -111,7 +111,7 @@ import Carbon
         poll()
         if notification.name == NSWorkspace.activeSpaceDidChangeNotification,
            old != Set(model.spaces.filter(\.current).map(\.id)) {
-            overlays.missionInteraction()
+            overlays.missionLayoutChanged()
         }
     }
     @objc private func activated(_ n: Notification) {
