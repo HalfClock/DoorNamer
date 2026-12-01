@@ -1,8 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -j 4 -c release
-binary="$(swift build -c release --show-bin-path)/doornamer"
+if [[ $# -eq 1 && $1 == --universal ]]; then
+    set -- --arch arm64 --arch x86_64
+elif [[ $# -ne 0 ]]; then
+    echo "Usage: $0 [--universal]" >&2
+    exit 2
+fi
+swift build -j 4 -c release "$@"
+binary="$(swift build -c release "$@" --show-bin-path)/doornamer"
 mkdir -p dist
 staging="$(mktemp -d dist/.pack.XXXXXX)"
 trap 'rm -rf "$staging"' EXIT

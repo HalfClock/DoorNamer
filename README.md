@@ -2,6 +2,22 @@
 
 为 macOS 的虚拟桌面（Spaces）起名字。点击菜单栏里的桌面名即可查看各显示器的桌面、应用和今日使用时长。点击铅笔可以设置名称、颜色、图标和快捷键。项目以 Doorplate 1.6.6 为交互参考，采用独立的 Swift、AppKit 和 SwiftUI 实现。
 
+## 下载安装
+
+在 [GitHub Releases](https://github.com/HalfClock/DoorNamer/releases/latest) 下载名称以 `macOS-universal.zip` 结尾的安装包，适用于 macOS 14 及以上版本的 Apple Silicon 和 Intel Mac。解压后将 `doornamer.app` 拖入「应用程序」并打开，点击菜单栏的桌面名即可开始。发布包采用临时签名，未经 Apple 公证，首次打开时 macOS 可能提示无法验证开发者。
+
+## 界面预览
+
+以下截图使用示例桌面和使用时长。
+
+| 菜单栏桌面列表 | 桌面名称与外观 |
+| :--- | :--- |
+| <img src="docs/screenshots/desktop-list.png" width="365" alt="菜单栏列表显示开发、阅读、设计和收件箱四个桌面，以及各自的应用、快捷键和使用时长"> | <img src="docs/screenshots/rename.png" width="420" alt="将桌面 1 命名为开发，设置青色终端图标和直达快捷键"> |
+
+将指针停在屏幕顶部中央即可展开桌面条，点击名称可切换桌面，点击图标可切到对应应用。
+
+<img src="docs/screenshots/desktop-strip.png" width="460" alt="顶部桌面条并排显示四个桌面与应用，蓝框标出当前的开发桌面">
+
 ## 构建和运行
 
 需要 macOS 14 或更新版本、Xcode 15 或兼容的 Swift 工具链。项目没有第三方包依赖。可用 Xcode 打开 Package.swift，或在仓库根目录执行以下命令。
