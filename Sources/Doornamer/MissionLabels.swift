@@ -17,10 +17,13 @@ struct MissionLabelSession {
     private var lastSurface: Bool?
     private var expectingRowsUntil: TimeInterval = 0
     private var exitGuardUntil: TimeInterval = 0
+    private var selectionDeadline: TimeInterval?
     private var sawSurface = false
     private var anchors: [CGDirectDisplayID: RowAnchor] = [:]
     private(set) var generation: UInt64 = 0
+    var hasVisibleSurface: Bool { lastSurface == true }
     var open: Bool { phase == .open }
+    var needsFrequentReads: Bool { open || selectionDeadline != nil }
     var tracking: Bool { phase != .outside }
 
     mutating func enter(at time: TimeInterval) {
@@ -30,12 +33,20 @@ struct MissionLabelSession {
         expectingRowsUntil = time + 0.5
     }
     mutating func exit(at time: TimeInterval) {
+        selectionDeadline = nil
         exitGuardUntil = time + 0.4
         generation &+= 1
         anchors.removeAll()
         phase = .exiting
     }
+    mutating func selectionClicked(at time: TimeInterval) {
+        exit(at: time)
+        // A window group can expand instead of closing the overview. Recover only
+        // from a fresh layout, and only if a real exit has not superseded the click.
+        selectionDeadline = time + Self.maximumHold
+    }
     mutating func reset() {
+        selectionDeadline = nil
         generation &+= 1
         phase = .outside
         anchors.removeAll()
@@ -57,7 +68,10 @@ struct MissionLabelSession {
         if surface == true { sawSurface = true }
         if rows.isEmpty {
             if phase == .exiting {
-                if surface == false { lastSurface = false }
+                if surface == false {
+                    lastSurface = false
+                    selectionDeadline = nil
+                }
                 if surface != true && time >= exitGuardUntil { reset() }
                 return [:]
             }
@@ -78,7 +92,12 @@ struct MissionLabelSession {
         if let surface { lastSurface = surface }
         if phase == .exiting {
             // A quick reopen can skip the empty AX tree between consecutive visits.
-            guard previousSurface == false && surface == true else { return [:] }
+            let reopened = previousSurface == false && surface == true
+            let stillOpen = selectionDeadline.map { time >= $0 } == true && surface == true &&
+                time - started <= Self.maximumFrameAge
+            if surface == false { selectionDeadline = nil }
+            guard reopened || stillOpen else { return [:] }
+            selectionDeadline = nil
         }
         if previousSurface == true && surface == false { exit(at: time); return [:] }
         phase = .open
@@ -145,6 +164,36 @@ struct MissionLabelSession {
     }
 }
 
+/// Only an unmodified click released on its original selection commits a dismissal.
+struct MissionSelectionClick {
+    private var target: CGRect?
+    private var start = CGPoint.zero
+
+    mutating func begin(at point: CGPoint, desktops: [CGRect], windows: [CGRect], modified: Bool) {
+        target = nil
+        guard !modified else { return }
+        start = point
+        if let tile = desktops.first(where: { $0.contains(point) }) {
+            // The close / leave-full-screen control overlaps a top corner of the tile.
+            let nearTop = point.y < tile.minY + 18
+            let nearEdge = point.x < tile.minX + 18 || point.x > tile.maxX - 18
+            if !(nearTop && nearEdge) { target = tile }
+        } else {
+            target = windows.first { $0.contains(point) }
+        }
+    }
+
+    mutating func moved(to point: CGPoint) {
+        if hypot(point.x - start.x, point.y - start.y) > 4 { target = nil }
+    }
+
+    mutating func end(at point: CGPoint, modified: Bool) -> Bool {
+        defer { target = nil }
+        moved(to: point)
+        return !modified && target?.contains(point) == true
+    }
+}
+
 extension MissionControl {
     static func labelSnapshot(tracking: Bool) -> (rows: MissionLabelSession.Rows, surface: Bool?) {
         let rows = rows()
@@ -152,6 +201,21 @@ extension MissionControl {
         for row in rows { result[row.screenID] = row.tiles.map(Accessibility.frame) }
         let surface = tracking || !rows.isEmpty ? surfaceVisible() : nil
         return (result, surface)
+    }
+
+    // Fetch window buttons independently of the geometry needed for the first label paint.
+    static func selectableWindowFrames() -> [CGRect] {
+        func buttons(in node: AXUIElement, depth: Int) -> [CGRect] {
+            if Accessibility.value(node, "AXRole") as? String == "AXButton" {
+                return Accessibility.frame(node).map { [$0] } ?? []
+            }
+            guard depth < 4 else { return [] }
+            return Accessibility.children(node).flatMap { buttons(in: $0, depth: depth + 1) }
+        }
+        return rows().flatMap { row -> [CGRect] in
+            guard let windows = Accessibility.child(row.display, id: "mc.windows") else { return [] }
+            return buttons(in: windows, depth: 0)
+        }
     }
 
     static func surfaceVisible() -> Bool? {

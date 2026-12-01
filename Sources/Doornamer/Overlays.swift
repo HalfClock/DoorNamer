@@ -58,18 +58,27 @@ private struct LabelBadge: View, Equatable {
     private var timer: Timer?
     private var labelExpiry: DispatchWorkItem?
     private var session = MissionLabelSession()
-    private var missionVisible: Bool { session.open }
+    var missionVisible: Bool { session.open }
     private let layoutQueue = DispatchQueue(label: "local.doornamer.mission-layout", qos: .userInitiated)
     private var reading = false
     private var clickMonitor: Any?
+    private var clickTimer: Timer?
+    private var leftDown = false
+    private var selectionClick = MissionSelectionClick()
+    private var desktopTargets: [CGRect] = []
+    private var windowTargets: [CGRect] = []
+    private let targetQueue = DispatchQueue(label: "local.doornamer.mission-targets", qos: .userInitiated)
+    private var targetSpaces: [Space]?
+    private var targetRequest: UInt64 = 0
+    private var exitProbe: DispatchWorkItem?
     private var nextHostCheck: TimeInterval = 0
     private lazy var missionEvents = MissionControlEvents { [weak self] entered in
         guard let self, !self.quiet else { return }
         if entered {
             self.session.enter(at: ProcessInfo.processInfo.systemUptime)
         } else {
-            self.session.exit(at: ProcessInfo.processInfo.systemUptime)
-            self.hideLabels()
+            self.dismissMission()
+            return
         }
         self.syncMissionUI()
         self.schedule(0)
@@ -102,17 +111,103 @@ private struct LabelBadge: View, Equatable {
         schedule(0)
     }
 
+    private func dismissMission(selection: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if selection { session.selectionClicked(at: now) } else { session.exit(at: now) }
+        hideLabels()
+        syncMissionUI()
+        schedule(0)
+    }
+
+    private func pointerEvent(_ event: NSEvent) {
+        guard missionVisible else { return }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged:
+            guard let point = event.cgEvent?.location else { return }
+            let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            trackButton(down: event.type != .leftMouseUp, point: point, modified: !flags.isEmpty)
+        default:
+            missionLayoutChanged()
+        }
+    }
+
+    private func trackButton(down: Bool, point: CGPoint, modified: Bool) {
+        guard down != leftDown else {
+            if down { selectionClick.moved(to: point) }
+            return
+        }
+        leftDown = down
+        if down {
+            selectionClick.begin(at: point, desktops: desktopTargets, windows: windowTargets, modified: modified)
+        } else if selectionClick.end(at: point, modified: modified), session.hasVisibleSurface {
+            dismissMission(selection: true)
+        } else {
+            missionLayoutChanged()
+            if !modified { checkAfterRelease(until: ProcessInfo.processInfo.systemUptime + 0.55) }
+        }
+    }
+
+    // The Dock can consume a mouse event before AppKit delivers a global monitor callback.
+    private func pollButton() {
+        let down = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        guard (down || leftDown), let event = CGEvent(source: nil) else { return }
+        let flags = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        trackButton(down: down, point: event.location, modified: !flags.isEmpty)
+    }
+
+    // Some Dock versions expose no window buttons. In that case, check the native
+    // surface separately so a slow AX read cannot delay removal after the click.
+    private func checkAfterRelease(until deadline: TimeInterval) {
+        exitProbe?.cancel()
+        guard missionVisible, session.hasVisibleSurface else { return }
+        if MissionControl.surfaceVisible() == false {
+            _ = session.whileWaiting(surface: false, time: ProcessInfo.processInfo.systemUptime)
+            hideLabels()
+            syncMissionUI()
+            schedule(0)
+        } else if ProcessInfo.processInfo.systemUptime < deadline {
+            let next = DispatchWorkItem { [weak self] in self?.checkAfterRelease(until: deadline) }
+            exitProbe = next
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60, execute: next)
+        }
+    }
+
+    private func refreshWindowTargets() {
+        guard targetSpaces != model.spaces else { return }
+        targetSpaces = model.spaces
+        windowTargets = []
+        targetRequest &+= 1
+        let request = targetRequest
+        targetQueue.async { [weak self] in
+            let frames = MissionControl.selectableWindowFrames()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.targetRequest == request else { return }
+                self.windowTargets = frames
+            }
+        }
+    }
+
     private func syncMissionUI() {
         if missionVisible {
-            if clickMonitor == nil {
+            if clickTimer == nil {
+                leftDown = CGEventSource.buttonState(.combinedSessionState, button: .left)
+                let pulse = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.pollButton() }
+                }
+                RunLoop.main.add(pulse, forMode: .common)
+                clickTimer = pulse
                 clickMonitor = NSEvent.addGlobalMonitorForEvents(matching:
-                    [.leftMouseDown, .rightMouseDown, .beginGesture]) { [weak self] _ in
-                        self?.missionLayoutChanged()
+                    [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .beginGesture]) { [weak self] event in
+                        self?.pointerEvent(event)
                 }
             }
             strip.orderOut(nil); tag.orderOut(nil)
-        } else if let monitor = clickMonitor {
-            NSEvent.removeMonitor(monitor); clickMonitor = nil
+        } else if clickTimer != nil {
+            clickTimer?.invalidate(); clickTimer = nil
+            if let monitor = clickMonitor { NSEvent.removeMonitor(monitor); clickMonitor = nil }
+            selectionClick = MissionSelectionClick()
+            desktopTargets = []; windowTargets = []; targetSpaces = nil; targetRequest &+= 1
+            exitProbe?.cancel(); exitProbe = nil
         }
         updateNotch()
     }
@@ -170,7 +265,7 @@ private struct LabelBadge: View, Equatable {
                                                     started: now, time: ProcessInfo.processInfo.systemUptime) {
                     if self.missionVisible != wasVisible { self.syncMissionUI() }
                     self.drawLabels(stable)
-                    self.schedule(self.session.open ? 1.0 / 30.0 : 0.32)
+                    self.schedule(self.session.needsFrequentReads ? 1.0 / 30.0 : 0.32)
                 } else {
                     self.schedule(0)
                 }
@@ -185,6 +280,8 @@ private struct LabelBadge: View, Equatable {
             hideLabels()
             return
         }
+        desktopTargets = rows.values.flatMap { $0.compactMap { $0 } }
+        refreshWindowTargets()
         var keep: Set<UInt64> = []
         var toShow: [PassivePanel] = []
         let groups = Dictionary(grouping: model.spaces, by: \.display)

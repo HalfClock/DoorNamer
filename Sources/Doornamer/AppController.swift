@@ -103,7 +103,7 @@ import Carbon
         model.checkIdle(); model.refresh(); overlays.updateNotch()
         if old != model.spaces.map(\.key) { installKeys() }
         tick += 1
-        if tick % 4 == 0, !model.isIdle { model.refreshApps() }
+        if tick % 4 == 0, !model.isIdle, !overlays.missionVisible { model.refreshApps() }
         if tick % 40 == 0 { model.flush(); model.save() }
     }
     @objc private func spaceChanged(_ notification: Notification) {

@@ -18,6 +18,55 @@ final class MissionLabelTests: XCTestCase {
         XCTAssertEqual(read(row, at: 0.18), row)
     }
 
+    func testPlainSelectionCommitsOnReleaseForDesktopAndWindow() {
+        let tile = CGRect(x: -500, y: -600, width: 160, height: 90)
+        let window = CGRect(x: -480, y: -420, width: 320, height: 220)
+        for point in [CGPoint(x: tile.midX, y: tile.midY), CGPoint(x: window.midX, y: window.midY)] {
+            var click = MissionSelectionClick()
+            click.begin(at: point, desktops: [tile], windows: [window], modified: false)
+            XCTAssertTrue(click.end(at: point, modified: false))
+            XCTAssertFalse(click.end(at: point, modified: false))
+        }
+    }
+
+    func testDragModifiersAndSpacesControlsDoNotCommitSelection() {
+        let tile = CGRect(x: 40, y: 20, width: 160, height: 90)
+        let center = CGPoint(x: tile.midX, y: tile.midY)
+        var click = MissionSelectionClick()
+        for point in [CGPoint(x: 42, y: 22), CGPoint(x: 290, y: 45)] {
+            click.begin(at: point, desktops: [tile], windows: [], modified: false)
+            XCTAssertFalse(click.end(at: point, modified: false))
+        }
+        click.begin(at: center, desktops: [tile], windows: [], modified: true)
+        XCTAssertFalse(click.end(at: center, modified: false))
+        click.begin(at: center, desktops: [tile], windows: [], modified: false)
+        XCTAssertFalse(click.end(at: center, modified: true))
+        click.begin(at: center, desktops: [tile], windows: [], modified: false)
+        click.moved(to: CGPoint(x: center.x + 30, y: center.y))
+        XCTAssertFalse(click.end(at: center, modified: false))
+    }
+
+    func testCompletedClickHidesBeforeDockExitAndCannotRepaintFromLateReads() {
+        open()
+        let old = session.generation
+        session.selectionClicked(at: 1)
+        XCTAssertFalse(session.open)
+        XCTAssertNil(read(row, at: 1.01, generation: old))
+        XCTAssertEqual(read(row, at: 1.02), [:])
+        session.exit(at: 1.2)
+        XCTAssertEqual(read(row, at: 2.1), [:])
+        XCTAssertEqual(read([:], at: 2.2, surface: false), [:])
+        XCTAssertEqual(read(row, at: 2.3), row)
+    }
+
+    func testClickThatExpandsAGroupRecoversOnlyFromFreshNativeLayout() {
+        open()
+        session.selectionClicked(at: 1)
+        XCTAssertEqual(read(row, at: 1.2), [:])
+        XCTAssertEqual(read(row, at: 1.8, age: 0.4), [:])
+        XCTAssertEqual(read(row, at: 1.85), row)
+    }
+
     func testFirstConfirmedGeometryIsReadyWithoutATimer() {
         XCTAssertEqual(read(row, at: 0, age: 0.012), row)
     }
