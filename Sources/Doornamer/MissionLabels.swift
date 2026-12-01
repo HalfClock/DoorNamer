@@ -6,9 +6,19 @@ struct MissionLabelSession {
     private enum Phase { case outside, open, exiting }
     private var phase = Phase.outside
     static let maximumFrameAge: TimeInterval = 0.22
+    // A late AX read must not move a panel. A known-good position can live longer while
+    // WindowServer independently confirms that Mission Control is still on screen.
+    static let maximumHold: TimeInterval = 0.75
+    private static let entrySettle: TimeInterval = 0.16
+    private struct RowAnchor {
+        var frames: [CGRect?]
+        var since: TimeInterval
+        var lastFresh: TimeInterval
+        var presented = false
+    }
     private var lastSurface: Bool?
     private var hiddenUntil: TimeInterval = 0
-    private var anchors: [CGDirectDisplayID: (frames: [CGRect?], since: TimeInterval)] = [:]
+    private var anchors: [CGDirectDisplayID: RowAnchor] = [:]
     private(set) var generation: UInt64 = 0
     var open: Bool { phase == .open }
     var tracking: Bool { phase != .outside }
@@ -43,8 +53,16 @@ struct MissionLabelSession {
                          started: TimeInterval, time: TimeInterval) -> Rows? {
         guard generation == requested else { return nil }
         if rows.isEmpty {
-            // During teardown an AX query may return empty once, then return the old row again.
-            if phase != .exiting || time >= hiddenUntil { reset() }
+            if open, surface == true {
+                lastSurface = true
+                return visibleRows(at: time)
+            }
+            if open, lastSurface == true, surface == false {
+                lastSurface = false
+                exit(at: time)
+            } else if phase != .exiting || time >= hiddenUntil {
+                reset()
+            }
             return [:]
         }
         let previousSurface = lastSurface
@@ -56,17 +74,56 @@ struct MissionLabelSession {
         }
         if previousSurface == true && surface == false { exit(at: time); return [:] }
         phase = .open
-        guard time - started <= Self.maximumFrameAge else { anchors.removeAll(); return [:] }
-        anchors = anchors.filter { rows[$0.key] != nil }
-        var stable: Rows = [:]
+        if time - started > Self.maximumFrameAge {
+            return whileWaiting(surface: surface, time: time)
+        }
+
+        anchors = anchors.filter { display, anchor in
+            time < anchor.lastFresh + Self.maximumHold && (rows[display] != nil || surface == true)
+        }
         for (display, frames) in rows {
-            if let anchor = anchors[display], Self.sameRow(anchor.frames, frames) {
-                if time >= hiddenUntil && time - anchor.since >= 0.065 { stable[display] = anchor.frames }
+            guard frames.contains(where: { $0 != nil }) else { continue }
+            if var anchor = anchors[display], anchor.frames.count == frames.count {
+                if anchor.presented, surface == true, zip(anchor.frames, frames).contains(where: { $0 != nil && $1 == nil }) {
+                    // One unavailable tile is not a new desktop arrangement. Do not refresh its expiry.
+                    continue
+                }
+                if !Self.sameRow(anchor.frames, frames) {
+                    anchor.frames = frames
+                    anchor.since = time
+                }
+                anchor.lastFresh = time
+                if time >= hiddenUntil && time - anchor.since >= Self.entrySettle { anchor.presented = true }
+                anchors[display] = anchor
             } else {
-                anchors[display] = (frames, time)
+                anchors[display] = RowAnchor(frames: frames, since: time, lastFresh: time)
             }
         }
-        return stable
+        return visibleRows(at: time)
+    }
+
+    mutating func whileWaiting(surface: Bool?, time: TimeInterval) -> Rows {
+        guard open else { return [:] }
+        if lastSurface == true && surface == false {
+            lastSurface = false
+            exit(at: time)
+            return [:]
+        }
+        guard surface == true else { anchors.removeAll(); return [:] }
+        return visibleRows(at: time)
+    }
+
+    private func visibleRows(at time: TimeInterval) -> Rows {
+        guard open, time >= hiddenUntil else { return [:] }
+        return anchors.compactMapValues { anchor in
+            anchor.presented && time < anchor.lastFresh + Self.maximumHold ? anchor.frames : nil
+        }
+    }
+
+    func nextSurfaceCheck(at time: TimeInterval) -> TimeInterval {
+        let expiries = anchors.values.filter { $0.presented && $0.lastFresh + Self.maximumHold > time }
+        let firstExpiry = expiries.map { $0.lastFresh + Self.maximumHold - time }.min() ?? Self.maximumFrameAge
+        return min(Self.maximumFrameAge, firstExpiry)
     }
 
     private static func sameRow(_ a: [CGRect?], _ b: [CGRect?]) -> Bool {
@@ -80,19 +137,21 @@ struct MissionLabelSession {
 }
 
 extension MissionControl {
-    static func labelSnapshot() -> (rows: MissionLabelSession.Rows, surface: Bool?) {
+    static func labelSnapshot(tracking: Bool) -> (rows: MissionLabelSession.Rows, surface: Bool?) {
         let rows = rows()
-        guard !rows.isEmpty else { return ([:], false) }
         var result: MissionLabelSession.Rows = [:]
         for row in rows { result[row.screenID] = row.tiles.map(Accessibility.frame) }
-        // Only use disappearance as a veto after positively observing the compositor surface in this visit.
+        let surface = tracking || !rows.isEmpty ? surfaceVisible() : nil
+        return (result, surface)
+    }
+
+    static func surfaceVisible() -> Bool? {
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: hostBundleID).first?.processIdentifier
         let level = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? 19 : 18
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]]
-        let visible = windows?.contains {
+        return windows?.contains {
             ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == level
         }
-        return (result, visible)
     }
 }
 

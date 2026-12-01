@@ -13,9 +13,12 @@ private final class PassivePanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
     func display<V: View>(_ view: V, at frame: CGRect) {
-        contentView = NSHostingView(rootView: view)
-        setFrame(frame, display: true)
+        prepare(view, at: frame)
         orderFrontRegardless()
+    }
+    func prepare<V: View>(_ view: V, at frame: CGRect) {
+        contentView = NSHostingView(rootView: view)
+        setFrame(frame, display: true, animate: false)
     }
 }
 
@@ -105,7 +108,7 @@ private struct LabelBadge: View, Equatable {
         if missionVisible {
             if clickMonitor == nil {
                 clickMonitor = NSEvent.addGlobalMonitorForEvents(matching:
-                    [.leftMouseDown, .leftMouseUp, .rightMouseDown, .beginGesture, .swipe]) { [weak self] _ in
+                    [.leftMouseDown, .rightMouseDown, .beginGesture]) { [weak self] _ in
                         self?.missionInteraction()
                 }
             }
@@ -152,8 +155,9 @@ private struct LabelBadge: View, Equatable {
         guard session.tracking || idle < 2.5 else { schedule(0.32); return }
         reading = true
         let generation = session.generation
+        let tracking = session.tracking
         layoutQueue.async { [weak self] in
-            let snapshot = MissionControl.labelSnapshot()
+            let snapshot = MissionControl.labelSnapshot(tracking: tracking)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.reading = false
@@ -171,16 +175,20 @@ private struct LabelBadge: View, Equatable {
 
     private func drawLabels(_ rows: MissionLabelSession.Rows) {
         let prefs = model.prefs
-        // The timestamp handles keyboard dismissal without observing key codes or text.
-        let recentInput = [CGEventType.keyDown, .leftMouseDown, .leftMouseUp].contains {
-            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 0.35
-        }
+        // A key or mouse release that opened the overview can arrive after the first
+        // layout. Only genuine dismissal input should tear down already-visible panels.
+        let escapeDown = CGEventSource.keyState(.combinedSessionState, key: 53)
         guard !rows.isEmpty, model.access, prefs.missionLabels, !prefs.presentation,
-              NSEvent.pressedMouseButtons == 0, !recentInput, let primary = NSScreen.screens.first else {
+              let primary = NSScreen.screens.first else {
             hideLabels()
             return
         }
+        if escapeDown || NSEvent.pressedMouseButtons != 0 {
+            if !labels.isEmpty { missionInteraction() }
+            return
+        }
         var keep: Set<UInt64> = []
+        var toShow: [PassivePanel] = []
         let groups = Dictionary(grouping: model.spaces, by: \.display)
         for space in model.spaces where space.number != nil {
             let custom = model.library.profiles[space.key]?.hasCustomName == true
@@ -203,19 +211,30 @@ private struct LabelBadge: View, Equatable {
             labels[space.id] = panel
             let badge = LabelBadge(text: title, style: style, number: space.number, size: size)
             if labelContents[space.id] != badge {
-                panel.display(badge, at: frame)
+                panel.prepare(badge, at: frame)
                 labelContents[space.id] = badge
-            } else if panel.frame != frame { panel.setFrame(frame, display: true) }
+            } else if panel.frame != frame {
+                panel.setFrame(frame, display: true, animate: false)
+            }
+            if !panel.isVisible { toShow.append(panel) }
         }
         for key in Array(labels.keys) where !keep.contains(key) {
             labels.removeValue(forKey: key)?.orderOut(nil); labelContents.removeValue(forKey: key)
         }
+        for panel in toShow { panel.orderFrontRegardless() }
         labelExpiry?.cancel()
         if !labels.isEmpty {
-            // A busy Dock can stall an AX read even after its thumbnails have gone.
-            let expiry = DispatchWorkItem { [weak self] in self?.hideLabels() }
+            let expiry = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let wasOpen = self.session.open
+                let held = self.session.whileWaiting(surface: MissionControl.surfaceVisible(),
+                                                     time: ProcessInfo.processInfo.systemUptime)
+                if wasOpen != self.session.open { self.syncMissionUI() }
+                self.drawLabels(held)
+            }
             labelExpiry = expiry
-            DispatchQueue.main.asyncAfter(deadline: .now() + MissionLabelSession.maximumFrameAge, execute: expiry)
+            let delay = session.nextSurfaceCheck(at: ProcessInfo.processInfo.systemUptime)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: expiry)
         }
     }
     private func pointer() {

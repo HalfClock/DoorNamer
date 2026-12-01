@@ -107,8 +107,12 @@ import Carbon
         if tick % 40 == 0 { model.flush(); model.save() }
     }
     @objc private func spaceChanged(_ notification: Notification) {
-        if notification.name == NSWorkspace.activeSpaceDidChangeNotification { overlays.missionInteraction() }
+        let old = Set(model.spaces.filter(\.current).map(\.id))
         poll()
+        if notification.name == NSWorkspace.activeSpaceDidChangeNotification,
+           old != Set(model.spaces.filter(\.current).map(\.id)) {
+            overlays.missionInteraction()
+        }
     }
     @objc private func activated(_ n: Notification) {
         if let process = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
