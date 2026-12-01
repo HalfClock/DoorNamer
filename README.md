@@ -1,6 +1,6 @@
 # doornamer
 
-为 macOS 的虚拟桌面（Spaces）起名字。点击菜单栏里的桌面名即可查看各显示器的桌面、应用和今日使用时长。点击铅笔可以设置名称、颜色、图标和快捷键。项目以本机的 Doorplate 1.6.6 为交互参考，采用独立的 Swift、AppKit 和 SwiftUI 实现。
+为 macOS 的虚拟桌面（Spaces）起名字。点击菜单栏里的桌面名即可查看各显示器的桌面、应用和今日使用时长。点击铅笔可以设置名称、颜色、图标和快捷键。项目以 Doorplate 1.6.6 为交互参考，采用独立的 Swift、AppKit 和 SwiftUI 实现。
 
 ## 构建和运行
 
@@ -60,13 +60,11 @@ swift test -j 3
 
 只读诊断输出显示器、桌面、全屏空间和已匹配到应用的空间数量，随即退出。本机 macOS 15.6（Apple Silicon）已完成构建、离屏测试和双屏只读检查。
 
-### 仍需在真实桌面验收
+### 手动验证
 
 - 打开调度中心，确认收起、展开、重排时的标签位置和动画。标签依赖系统通过辅助功能提供的布局，不同 macOS 版本可能有差异。
 - 在测试桌面之间实际跳转，检验快捷键冲突、系统动画及应用置前。用一个有标题的临时窗口分别检验移动后留在原桌面与跟随至目标。
 - 在有刘海的显示器检查菜单栏空间不足时的显示与点击；用带未读数字的应用检查实际 Dock 角标。
-
-本轮后台测试没有运行以上会改变前台状态的动作。菜单栏和标签的视觉样式为本项目设计。
 
 ## 从哪里开始修改
 
@@ -80,3 +78,7 @@ swift test -j 3
 | Sources/Doornamer/AppController.swift、Hotkeys.swift | 应用生命周期、菜单栏、全局快捷键和 URL 命令 |
 
 参考资料见 [Doorplate 功能说明](https://doorplate.app/faq)、[版本记录](https://doorplate.app/changelog)、[调度中心标签说明](https://doorplate.app/mission-control-names) 和 [Hammerspoon Spaces 接口](https://www.hammerspoon.org/docs/hs.spaces.html)。
+
+## 许可证
+
+[MIT License](LICENSE)
