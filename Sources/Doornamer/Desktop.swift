@@ -57,7 +57,7 @@ struct Profile: Codable, Equatable {
     var hasCustomName: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
-struct Style {
+struct Style: Equatable {
     let name: String
     let icon: Profile
     let color: TileColor

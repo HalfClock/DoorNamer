@@ -1,0 +1,108 @@
+import XCTest
+@testable import Doornamer
+
+final class MissionLabelTests: XCTestCase {
+    typealias Rows = MissionLabelSession.Rows
+    private var row: Rows { [1: [CGRect(x: 40, y: 18, width: 160, height: 90)]] }
+    private var session = MissionLabelSession()
+
+    @discardableResult
+    private func read(_ rows: Rows, at time: Double, surface: Bool? = true,
+                      generation: UInt64? = nil, age: Double = 0.002) -> Rows? {
+        let ticket = generation ?? session.generation
+        return session.sample(rows, surface: surface, generation: ticket, started: time - age, time: time)
+    }
+    private func open() {
+        session.enter()
+        XCTAssertEqual(read(row, at: 0), [:])
+        XCTAssertEqual(read(row, at: 0.08), row)
+    }
+
+    func testExitWinsOverAnInFlightReadAndLingeringAXRows() {
+        open()
+        let ticket = session.generation
+        session.exit(at: 0.09)
+        XCTAssertNil(read(row, at: 0.10, generation: ticket))
+        XCTAssertEqual(read(row, at: 0.15), [:])
+        XCTAssertEqual(read(row, at: 0.8), [:])
+        XCTAssertFalse(session.open)
+        XCTAssertEqual(read([:], at: 1), [:])
+        XCTAssertFalse(session.tracking)
+        XCTAssertEqual(read(row, at: 2), [:])
+        XCTAssertEqual(read(row, at: 2.08), row)
+    }
+
+    func testOneEmptyAXReadDuringExitDoesNotReopenOldRows() {
+        open()
+        session.exit(at: 1)
+        XCTAssertEqual(read([:], at: 1.05), [:])
+        XCTAssertEqual(read(row, at: 1.1), [:])
+        XCTAssertEqual(read(row, at: 1.31), [:])
+        XCTAssertEqual(read(row, at: 1.9), [:])
+        XCTAssertFalse(session.open)
+    }
+
+    func testImmediateReentryDoesNotAcceptPriorVisit() {
+        open()
+        let old = session.generation
+        session.exit(at: 0.09)
+        session.enter()
+        XCTAssertNil(read(row, at: 1, generation: old))
+        XCTAssertEqual(read(row, at: 1.01), [:])
+        XCTAssertEqual(read(row, at: 1.1), row)
+    }
+
+    func testWindowServerExitWhileAccessibilityStillListsTheRow() {
+        open()
+        XCTAssertEqual(read(row, at: 0.10, surface: false), [:])
+        XCTAssertEqual(read(row, at: 0.3, surface: false), [:])
+        // The new compositor surface distinguishes a rapid reopen even without an AX notification.
+        XCTAssertEqual(read(row, at: 0.35), [:])
+        XCTAssertEqual(read(row, at: 0.43), row)
+    }
+
+    func testUnsupportedWindowLayerDoesNotDisableLabelsOrReviveAnExitedVisit() {
+        XCTAssertEqual(read(row, at: 0, surface: false), [:])
+        XCTAssertEqual(read(row, at: 0.1, surface: false), row)
+        session.exit(at: 0.09)
+        XCTAssertEqual(read(row, at: 1, surface: false), [:])
+        session.enter()
+        XCTAssertEqual(read(row, at: 1.1, surface: nil), [:])
+        XCTAssertEqual(read(row, at: 1.2, surface: nil), row)
+    }
+
+    func testClickThatKeepsMissionControlOpenCanRecover() {
+        open()
+        let old = session.generation
+        session.interaction(at: 1)
+        XCTAssertNil(read(row, at: 1.01, generation: old))
+        XCTAssertEqual(read(row, at: 1.02), [:])
+        XCTAssertEqual(read(row, at: 1.18), [:])
+        XCTAssertEqual(read(row, at: 1.41), row)
+    }
+
+    func testMovingOnlyOneDisplayKeepsTheOtherRowInPlace() {
+        let top = CGRect(x: -140, y: -990, width: 90, height: 54)
+        var both = row; both[2] = [top]
+        XCTAssertEqual(read(both, at: 0), [:])
+        XCTAssertEqual(read(both, at: 0.08), both)
+        for i in 1...5 {
+            both[2] = [top.offsetBy(dx: 0, dy: CGFloat(i * 7))]
+            XCTAssertEqual(read(both, at: 0.08 + Double(i) * 0.035), row)
+        }
+        XCTAssertEqual(read(both, at: 0.35), both)
+    }
+
+    func testSubpixelJitterDoesNotMoveAnAlreadyVisiblePanel() {
+        open()
+        let rect = CGRect(x: 40.4, y: 17.9, width: 160, height: 90)
+        XCTAssertEqual(read([1: [rect]], at: 0.2), row)
+    }
+
+    func testSlowSampleCannotPaintAnOldCoordinate() {
+        open()
+        XCTAssertEqual(read(row, at: 1, age: 0.5), [:])
+        XCTAssertEqual(read(row, at: 1.02), [:])
+        XCTAssertEqual(read(row, at: 1.1), row)
+    }
+}

@@ -19,7 +19,7 @@ private final class PassivePanel: NSPanel {
     }
 }
 
-private struct LabelBadge: View {
+private struct LabelBadge: View, Equatable {
     let text: String
     let style: Style
     let number: Int?
@@ -42,7 +42,7 @@ private struct LabelBadge: View {
     var notchVisibility: ((Bool) -> Void)?
     private let tag = PassivePanel(), strip = PassivePanel(clickable: true), notch = PassivePanel(clickable: true)
     private var labels: [UInt64: PassivePanel] = [:]
-    private var labelTokens: [UInt64: String] = [:]
+    private var labelContents: [UInt64: LabelBadge] = [:]
     private var notchToken = ""
     private var lastPresentation = false
     private var notchShown = false
@@ -53,7 +53,24 @@ private struct LabelBadge: View {
     private var stripGrace = Date.distantPast
     private var edgeMonitor: Any?, localMonitor: Any?
     private var timer: Timer?
-    private var missionVisible = false
+    private var labelExpiry: DispatchWorkItem?
+    private var session = MissionLabelSession()
+    private var missionVisible: Bool { session.open }
+    private let layoutQueue = DispatchQueue(label: "local.doornamer.mission-layout", qos: .userInitiated)
+    private var reading = false
+    private var clickMonitor: Any?
+    private var nextHostCheck: TimeInterval = 0
+    private lazy var missionEvents = MissionControlEvents { [weak self] entered in
+        guard let self, !self.quiet else { return }
+        if entered {
+            self.session.enter()
+        } else {
+            self.session.exit(at: ProcessInfo.processInfo.systemUptime)
+            self.hideLabels()
+        }
+        self.syncMissionUI()
+        self.schedule(0)
+    }
     private var stripDisplay: NSScreen?
     private var quiet = false
 
@@ -65,54 +82,112 @@ private struct LabelBadge: View {
     func start() {
         edgeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.pointer() }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.pointer(); return e }
-        schedule(0.32)
+        schedule(0)
     }
     private func schedule(_ delay: TimeInterval) {
-        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: UInt32.max)!)
-                if !self.quiet && (self.missionVisible || idle < 2.5) { self.scan() }
-                self.schedule(self.missionVisible ? 0.065 : 0.32)
-            }
+        timer?.invalidate()
+        let next = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scan() }
         }
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
     }
+
+    // A click can also add, remove or drag a space. Hide promptly, then allow
+    // stable rows to return if the Dock actually remains in Mission Control.
+    func missionInteraction() {
+        guard missionVisible else { return }
+        session.interaction(at: ProcessInfo.processInfo.systemUptime)
+        hideLabels()
+    }
+
+    private func syncMissionUI() {
+        if missionVisible {
+            if clickMonitor == nil {
+                clickMonitor = NSEvent.addGlobalMonitorForEvents(matching:
+                    [.leftMouseDown, .leftMouseUp, .rightMouseDown, .beginGesture, .swipe]) { [weak self] _ in
+                        self?.missionInteraction()
+                }
+            }
+            strip.orderOut(nil); tag.orderOut(nil)
+        } else if let monitor = clickMonitor {
+            NSEvent.removeMonitor(monitor); clickMonitor = nil
+        }
+        updateNotch()
+    }
+
     func suspend(_ value: Bool) {
         quiet = value
-        if value { hideLabels(); strip.orderOut(nil); tag.orderOut(nil); notch.orderOut(nil); missionVisible = false }
-        else { update() }
+        if value {
+            session.reset(); hideLabels(); syncMissionUI()
+            strip.orderOut(nil); tag.orderOut(nil); notch.orderOut(nil)
+        } else { update(); schedule(0) }
     }
     func update() {
         guard !quiet else { return }
-        // Profile or presentation changes invalidate all visible text immediately.
-        labelTokens.removeAll(); notchToken = ""
+        notchToken = ""
         if lastPresentation != model.prefs.presentation || !model.prefs.switchTag { tag.orderOut(nil) }
         lastPresentation = model.prefs.presentation
         if strip.isVisible, let screen = stripDisplay { showStrip(on: screen) }
-        if missionVisible { scan() } else { updateNotch() }
+        if !model.prefs.missionLabels || model.prefs.presentation { hideLabels() }
+        if missionVisible { schedule(0) } else { updateNotch() }
     }
     private func hideLabels() {
-        labels.values.forEach { $0.orderOut(nil) }; labels.removeAll(); labelTokens.removeAll()
+        labelExpiry?.cancel(); labelExpiry = nil
+        labels.values.forEach { $0.orderOut(nil) }; labels.removeAll(); labelContents.removeAll()
     }
     private func scan() {
-        guard model.access else { hideLabels(); missionVisible = false; updateNotch(); return }
-        let rows = MissionControl.rows()
-        let wasVisible = missionVisible
-        missionVisible = !rows.isEmpty
-        if wasVisible != missionVisible { updateNotch() }
-        guard missionVisible else {
-            if !labels.isEmpty { hideLabels() }
+        guard !quiet else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= nextHostCheck {
+            missionEvents.bind(trusted: model.access)
+            nextHostCheck = now + 1
+        }
+        guard model.access else {
+            session.reset(); hideLabels(); syncMissionUI(); schedule(0.32)
             return
         }
-        strip.orderOut(nil); tag.orderOut(nil)
+        guard !reading else { return }  // the completion schedules the next read
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: UInt32.max)!)
+        guard session.tracking || idle < 2.5 else { schedule(0.32); return }
+        reading = true
+        let generation = session.generation
+        layoutQueue.async { [weak self] in
+            let snapshot = MissionControl.labelSnapshot()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reading = false
+                guard !self.quiet else { return }
+                let wasVisible = self.missionVisible
+                if let stable = self.session.sample(snapshot.rows, surface: snapshot.surface, generation: generation,
+                                                    started: now, time: ProcessInfo.processInfo.systemUptime) {
+                    if self.missionVisible != wasVisible { self.syncMissionUI() }
+                    self.drawLabels(stable)
+                }
+                self.schedule(self.session.open ? 1.0 / 30.0 : 0.32)
+            }
+        }
+    }
+
+    private func drawLabels(_ rows: MissionLabelSession.Rows) {
         let prefs = model.prefs
-        guard prefs.missionLabels, !prefs.presentation, let primary = NSScreen.screens.first else { hideLabels(); return }
+        // The timestamp handles keyboard dismissal without observing key codes or text.
+        let recentInput = [CGEventType.keyDown, .leftMouseDown, .leftMouseUp].contains {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 0.35
+        }
+        guard !rows.isEmpty, model.access, prefs.missionLabels, !prefs.presentation,
+              NSEvent.pressedMouseButtons == 0, !recentInput, let primary = NSScreen.screens.first else {
+            hideLabels()
+            return
+        }
         var keep: Set<UInt64> = []
+        let groups = Dictionary(grouping: model.spaces, by: \.display)
         for space in model.spaces where space.number != nil {
             let custom = model.library.profiles[space.key]?.hasCustomName == true
-            guard custom || prefs.labelUnnamed,
-                  let tile = MissionControl.tile(for: space, in: model.spaces, rows: rows),
-                  let ax = Accessibility.frame(tile), let screen = NSScreen.forSpace(space) else { continue }
+            guard custom || prefs.labelUnnamed, let screen = NSScreen.forSpace(space),
+                  let screenID = screen.displayID, let tiles = rows[screenID],
+                  tiles.count == groups[space.display]?.count, tiles.indices.contains(space.slot),
+                  let ax = tiles[space.slot] else { continue }
             let rect = MissionControl.cocoaFrame(ax, primaryHeight: primary.frame.height)
             let style = model.style(space)
             let title = custom && prefs.labelNumbers ? "\(space.number!) · \(style.name)" : style.name
@@ -121,18 +196,26 @@ private struct LabelBadge: View {
             let width = min(max(44, rect.width), max(72, ceil(ideal)))
             let y = rect.height < height * 1.6 ? rect.midY - height / 2 : (prefs.labelInside ? rect.minY + 3 : rect.minY - height)
             let frame = CGRect(x: rect.midX - width/2, y: y + CGFloat(prefs.labelOffset), width: width, height: height).integral
-            guard screen.frame.intersects(frame) else { continue }
+            // AppKit can clamp a partially off-screen panel during the exit slide.
+            guard screen.frame.contains(frame), screen.frame.contains(rect) else { continue }
             keep.insert(space.id)
             let panel = labels[space.id] ?? PassivePanel()
             labels[space.id] = panel
-            let token = "\(title)|\(size)|\(style.color.rawValue)"
-            if labelTokens[space.id] != token {
-                panel.display(LabelBadge(text: title, style: style, number: space.number, size: size), at: frame)
-                labelTokens[space.id] = token
+            let badge = LabelBadge(text: title, style: style, number: space.number, size: size)
+            if labelContents[space.id] != badge {
+                panel.display(badge, at: frame)
+                labelContents[space.id] = badge
             } else if panel.frame != frame { panel.setFrame(frame, display: true) }
         }
         for key in Array(labels.keys) where !keep.contains(key) {
-            labels.removeValue(forKey: key)?.orderOut(nil); labelTokens.removeValue(forKey: key)
+            labels.removeValue(forKey: key)?.orderOut(nil); labelContents.removeValue(forKey: key)
+        }
+        labelExpiry?.cancel()
+        if !labels.isEmpty {
+            // A busy Dock can stall an AX read even after its thumbnails have gone.
+            let expiry = DispatchWorkItem { [weak self] in self?.hideLabels() }
+            labelExpiry = expiry
+            DispatchQueue.main.asyncAfter(deadline: .now() + MissionLabelSession.maximumFrameAge, execute: expiry)
         }
     }
     private func pointer() {

@@ -71,7 +71,7 @@ import Carbon
     }
     private func observeWorkspace() {
         let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(spaceChanged(_:)), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(activated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
                      NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
@@ -82,7 +82,7 @@ import Carbon
         for name in ["com.apple.screenIsLocked","com.apple.screenIsUnlocked"] {
             distributed.addObserver(self, selector: #selector(power(_:)), name: .init(name), object: nil)
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(spaceChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(spaceChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
     @objc private func power(_ n: Notification) {
         switch n.name {
@@ -106,7 +106,10 @@ import Carbon
         if tick % 4 == 0, !model.isIdle { model.refreshApps() }
         if tick % 40 == 0 { model.flush(); model.save() }
     }
-    @objc private func spaceChanged() { poll() }
+    @objc private func spaceChanged(_ notification: Notification) {
+        if notification.name == NSWorkspace.activeSpaceDidChangeNotification { overlays.missionInteraction() }
+        poll()
+    }
     @objc private func activated(_ n: Notification) {
         if let process = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
            process.processIdentifier != getpid(), process.activationPolicy == .regular { lastExternal = process }

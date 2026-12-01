@@ -7,6 +7,10 @@ enum DesktopError: LocalizedError {
 }
 
 enum MissionControl {
+    static var hostBundleID: String {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? "com.apple.WindowManager" : "com.apple.dock"
+    }
+
     struct Row {
         var display: AXUIElement
         var screenID: UInt32
@@ -14,7 +18,7 @@ enum MissionControl {
     }
     static func rows() -> [Row] {
         let modern = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
-        guard let root = Accessibility.root(modern ? "com.apple.WindowManager" : "com.apple.dock") else { return [] }
+        guard let root = Accessibility.root(hostBundleID) else { return [] }
         let parent = Accessibility.child(root, id: "mc") ?? (modern ? root : nil)
         guard let parent else { return [] }
         return Accessibility.children(parent).compactMap { display in
