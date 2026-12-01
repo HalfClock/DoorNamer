@@ -5,6 +5,10 @@ import SwiftUI
     let system = MacSpaces()
     lazy var navigator = Navigator(system)
     private let file: LibraryFile
+    private let appQueue = DispatchQueue(label: "local.doornamer.app-list", qos: .utility)
+    private let appReader = MacSpaces()
+    private var readingApps = false
+    private var refreshAppsAgain = false
     @Published private(set) var library: Library
     @Published private(set) var spaces: [Space] = []
     @Published private(set) var active: Space?
@@ -51,6 +55,7 @@ import SwiftUI
         flush()
         library.preferences[keyPath: key] = value
         trackingKey = prefs.tracking && !suspended && !isIdle ? active?.key : nil
+        if key == \Preferences.dockBadges { refreshApps() }
         if key == \Preferences.numericShortcuts { shortcutsChanged?() }
         save(); changed?()
     }
@@ -82,8 +87,22 @@ import SwiftUI
         if let old, let selected, old.key != selected.key && !suspended { didLand?(selected) }
     }
     func refreshApps() {
-        let result = system.applications(badges: prefs.dockBadges)
-        apply(apps: result)
+        guard !suspended else { return }
+        if readingApps { refreshAppsAgain = true; return }
+        readingApps = true
+        let badges = prefs.dockBadges
+        appQueue.async { [appReader, weak self] in
+            let result = appReader.applications(badges: badges)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.readingApps = false
+                if !self.suspended, badges == self.prefs.dockBadges { self.apply(apps: result) }
+                if self.refreshAppsAgain || badges != self.prefs.dockBadges {
+                    self.refreshAppsAgain = false
+                    self.refreshApps()
+                }
+            }
+        }
     }
     func apply(apps result: [UInt64: [AppEntry]]) {
         if result != apps { apps = result; changed?() }

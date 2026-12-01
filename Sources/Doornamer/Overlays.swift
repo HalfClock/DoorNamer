@@ -51,10 +51,13 @@ private struct LabelBadge: View, Equatable {
     private var notchShown = false
     var statusObscured: (() -> Bool)?
     private var tagTimeout: DispatchWorkItem?
-    private var hoverJob: DispatchWorkItem?
-    private var hoverStart: String?
-    private var stripGrace = Date.distantPast
-    private var edgeMonitor: Any?, localMonitor: Any?
+    private var stripHover = StripHover()
+    private var hoverTimer: Timer?
+    private var listShown = false
+    private var manualStripOrigin: CGPoint?
+    private var manualStripStart: TimeInterval?
+    private var lastInactivePoint: CGPoint?
+    var statusButtonFrame: (() -> CGRect?)?
     private var timer: Timer?
     private var labelExpiry: DispatchWorkItem?
     private var session = MissionLabelSession()
@@ -92,8 +95,7 @@ private struct LabelBadge: View, Equatable {
         if notch.isVisible, let view = notch.contentView { openList?(view) }
     }
     func start() {
-        edgeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.pointer() }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.pointer(); return e }
+        updateHoverTimer()
         schedule(0)
     }
     private func schedule(_ delay: TimeInterval) {
@@ -201,7 +203,7 @@ private struct LabelBadge: View, Equatable {
                         self?.pointerEvent(event)
                 }
             }
-            strip.orderOut(nil); tag.orderOut(nil)
+            hideStrip(); tag.orderOut(nil)
         } else if clickTimer != nil {
             clickTimer?.invalidate(); clickTimer = nil
             if let monitor = clickMonitor { NSEvent.removeMonitor(monitor); clickMonitor = nil }
@@ -209,6 +211,7 @@ private struct LabelBadge: View, Equatable {
             desktopTargets = []; windowTargets = []; targetSpaces = nil; targetRequest &+= 1
             exitProbe?.cancel(); exitProbe = nil
         }
+        updateHoverTimer()
         updateNotch()
     }
 
@@ -216,7 +219,7 @@ private struct LabelBadge: View, Equatable {
         quiet = value
         if value {
             session.reset(); hideLabels(); syncMissionUI()
-            strip.orderOut(nil); tag.orderOut(nil); notch.orderOut(nil)
+            hideStrip(); tag.orderOut(nil); notch.orderOut(nil)
         } else { update(); schedule(0) }
     }
     func update() {
@@ -224,7 +227,16 @@ private struct LabelBadge: View, Equatable {
         notchToken = ""
         if lastPresentation != model.prefs.presentation || !model.prefs.switchTag { tag.orderOut(nil) }
         lastPresentation = model.prefs.presentation
-        if strip.isVisible, let screen = stripDisplay { showStrip(on: screen) }
+        lastInactivePoint = nil
+        if strip.isVisible {
+            if let id = stripDisplay?.displayID, let screen = NSScreen.screens.first(where: { $0.displayID == id }),
+               model.prefs.hover || manualStripStart != nil {
+                stripDisplay = screen
+                let frame = stripFrame(on: screen)
+                if strip.frame != frame { strip.setFrame(frame, display: true) }
+            } else { hideStrip() }
+        }
+        updateHoverTimer()
         let currentIDs = Set(model.spaces.map(\.id))
         for key in Array(labels.keys) where !currentIDs.contains(key) {
             labels.removeValue(forKey: key)?.orderOut(nil)
@@ -332,52 +344,86 @@ private struct LabelBadge: View, Equatable {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: expiry)
         }
     }
-    private func pointer() {
-        let p = NSEvent.mouseLocation
-        guard !quiet, let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }) else { return }
-        if strip.isVisible {
-            let region = strip.frame.insetBy(dx: -12, dy: -12)
-            if Date() > stripGrace && !region.contains(p) && p.y < screen.visibleFrame.maxY - 2 { strip.orderOut(nil) }
+    func setListShown(_ shown: Bool) {
+        listShown = shown
+        lastInactivePoint = nil
+        if shown { hideStrip() }
+        updateHoverTimer()
+    }
+
+    private func updateHoverTimer() {
+        guard !quiet, !missionVisible, !listShown, model.prefs.hover || strip.isVisible else {
+            hoverTimer?.invalidate(); hoverTimer = nil
+            stripHover = StripHover()
+            lastInactivePoint = nil
             return
         }
-        guard model.prefs.hover, !missionVisible, p.y >= screen.frame.maxY - 3 else {
-            hoverJob?.cancel(); hoverStart = nil; return
+        guard hoverTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackStrip() }
         }
-        guard hoverStart != screen.localizedName || hoverJob == nil else { return }
-        hoverJob?.cancel(); hoverStart = screen.localizedName
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.missionVisible, self.model.prefs.hover,
-                  screen.frame.insetBy(dx: 0, dy: -1).contains(NSEvent.mouseLocation),
-                  NSEvent.mouseLocation.y >= screen.frame.maxY - 3 else { return }
-            self.showStrip(on: screen)
-        }
-        hoverJob = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(model.prefs.hoverDelay)/1000, execute: work)
+        RunLoop.main.add(timer, forMode: .common)
+        hoverTimer = timer
     }
-    func showStrip(on chosen: NSScreen? = nil) {
-        guard !quiet, let screen = chosen ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
-        stripDisplay = screen; hoverStart = nil; hoverJob = nil
+
+    private func trackStrip() {
+        let point = NSEvent.mouseLocation
+        let buttons = NSEvent.pressedMouseButtons
+        if !strip.isVisible, lastInactivePoint == point, buttons == 0 { return }
+        if let origin = manualStripOrigin {
+            if point == origin && buttons == 0 { return }
+            manualStripOrigin = nil
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let start = manualStripStart, now - start < 0.45 { return }
+        let overHome = statusButtonFrame?()?.contains(point) == true
+        let screen = model.prefs.hover && !overHome && buttons == 0
+            ? NSScreen.screens.first { StripHover.isAtTrigger(point, screen: $0.frame) } : nil
+        let shown = strip.isVisible ? stripDisplay : nil
+        lastInactivePoint = shown == nil && screen == nil && buttons == 0 ? point : nil
+        let inside = !overHome && shown.map { StripHover.keepsStripOpen(point, strip: strip.frame, screen: $0.frame) } == true
+        let action = stripHover.step(trigger: screen?.displayID, shownOn: shown?.displayID, inside: inside,
+                                    now: now, delay: Double(model.prefs.hoverDelay) / 1000)
+        switch action {
+        case .show: if let screen { showStrip(on: screen) }
+        case .hide: hideStrip()
+        case .none: break
+        }
+    }
+
+    private func hideStrip() {
+        if strip.isVisible { strip.orderOut(nil) }
+        stripDisplay = nil
+        manualStripOrigin = nil
+        manualStripStart = nil
+        lastInactivePoint = nil
+        stripHover = StripHover()
+        updateHoverTimer()
+    }
+
+    private func stripFrame(on screen: NSScreen) -> CGRect {
         let width = min(screen.visibleFrame.width - 20, max(235, CGFloat(model.spaces.count) * 116 + 40))
-        let content = ScrollView(.horizontal, showsIndicators: true) {
-            HStack(spacing: 4) {
-                ForEach(model.spaces) { space in
-                    let apps = self.model.apps[space.id] ?? []
-                    VStack(alignment: .leading, spacing: 4) {
-                        Button { self.strip.orderOut(nil); self.go?(space, nil) } label: {
-                            HStack { SpaceMark(style: self.model.style(space), number: space.number, size: 20)
-                                Text(self.model.style(space).name).lineLimit(1) }
-                        }.buttonStyle(.plain)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            AppIcons(apps: apps) { app in self.strip.orderOut(nil); self.go?(space, app) }
-                        }
-                    }.padding(6).frame(width: 108, alignment: .leading)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(apps.contains { $0.badge > 0 } ? Color.red :
-                        (space.current ? Color.accentColor : .clear), lineWidth: 1))
-                }
-            }.padding(6)
-        }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        let frame = CGRect(x: screen.frame.midX - width/2, y: screen.visibleFrame.maxY - 78, width: width, height: 76)
-        strip.display(content, at: frame); stripGrace = Date().addingTimeInterval(0.45)
+        return CGRect(x: screen.frame.midX - width/2, y: screen.visibleFrame.maxY - 78, width: width, height: 76)
+    }
+
+    func showStrip(on chosen: NSScreen? = nil) {
+        guard !quiet, !missionVisible, !listShown,
+              let screen = chosen ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        stripDisplay = screen
+        manualStripOrigin = chosen == nil ? NSEvent.mouseLocation : nil
+        manualStripStart = chosen == nil ? ProcessInfo.processInfo.systemUptime : nil
+        stripHover = StripHover()
+        if !(strip.contentView is NSHostingView<DesktopStrip>) {
+            let view = DesktopStrip(model: model) { [weak self] space, app in
+                self?.hideStrip()
+                self?.go?(space, app)
+            }
+            strip.prepare(view, at: stripFrame(on: screen))
+        } else {
+            strip.setFrame(stripFrame(on: screen), display: true)
+        }
+        strip.orderFrontRegardless()
+        updateHoverTimer()
     }
     func notify(_ text: String, space: Space?, error: Bool = false) {
         guard !quiet, let space = space ?? model.active, let screen = NSScreen.forSpace(space) ?? NSScreen.main else { return }

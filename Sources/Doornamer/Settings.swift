@@ -77,8 +77,8 @@ struct SettingsView: View {
             Toggle("移动窗口后跟随到目标桌面", isOn: model.pref(\.followMove))
         }
         Section("屏幕边缘") {
-            Toggle("指针停在顶部时显示桌面条", isOn: model.pref(\.hover))
-            Stepper("悬停延迟 \(model.prefs.hoverDelay) 毫秒", value: model.pref(\.hoverDelay), in: 150...1500, step: 50)
+            Toggle("指针停在屏幕顶部中央时显示桌面条", isOn: model.pref(\.hover))
+            Stepper("悬停延迟 \(model.prefs.hoverDelay) 毫秒", value: model.pref(\.hoverDelay), in: 0...1500, step: 50)
             Button("显示桌面条", action: previewStrip)
             Picker("摄像头旁的标签", selection: model.pref(\.notch)) { ForEach(["关闭","左侧","右侧"], id: \.self) { Text($0) } }
             Toggle("菜单栏放不下时在摄像头旁显示", isOn: model.pref(\.notchFallback))

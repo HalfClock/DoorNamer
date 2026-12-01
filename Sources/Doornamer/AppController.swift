@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import Carbon
 
-@MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+@MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private var model: DeskModel!
     private var overlays: Overlays!
     private var keys: Hotkeys!
     private var item: NSStatusItem!
     private let popover = NSPopover()
+    private let listDismissal = DeskListDismissal()
+    private weak var listAnchor: NSView?
     private var windows: [String: NSWindow] = [:]
     private var lastExternal: NSRunningApplication?
     private var restoreApp: [ObjectIdentifier: NSRunningApplication] = [:]
@@ -25,7 +27,12 @@ import Carbon
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self; item.button?.action = #selector(statusClick)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        popover.behavior = .transient; popover.animates = false
+        popover.behavior = .applicationDefined; popover.animates = false
+        popover.delegate = self
+        overlays.statusButtonFrame = { [weak self] in
+            guard let self, self.item.isVisible, let button = self.item.button, let window = button.window else { return nil }
+            return window.convertToScreen(button.convert(button.bounds, to: nil))
+        }
         overlays.openList = { [weak self] v in self?.list(from: v) }
         overlays.statusObscured = { [weak self] in
             guard let item = self?.item, item.isVisible, let window = item.button?.window else { return false }
@@ -95,6 +102,7 @@ import Carbon
         case .init("com.apple.screenIsLocked"): wakeBlocks.insert("lock")
         default: wakeBlocks.remove("lock")
         }
+        if !wakeBlocks.isEmpty { popover.performClose(nil) }
         model.suspend(!wakeBlocks.isEmpty); overlays.suspend(!wakeBlocks.isEmpty)
     }
     @objc private func poll() {
@@ -111,6 +119,7 @@ import Carbon
         poll()
         if notification.name == NSWorkspace.activeSpaceDidChangeNotification,
            old != Set(model.spaces.filter(\.current).map(\.id)) {
+            popover.performClose(nil)
             overlays.missionLayoutChanged()
         }
     }
@@ -137,6 +146,7 @@ import Carbon
     @objc private func statusClick() {
         guard let b = item.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
+            if popover.isShown { popover.performClose(nil) }
             let menu = NSMenu()
             for (title, action) in [("编辑当前桌面…","rename"),("搜索桌面…","search"),("返回上一个桌面","back"),
                                     ("演示模式","presentation"),("设置…","settings"),("退出 doornamer","quit")] {
@@ -164,8 +174,20 @@ import Carbon
                                 let window = Accessibility.frontWindow(of: owner)
                                 self.popover.performClose(nil); self.model.move(window, to: s)
                             }, search: { self.search() }, settings: { self.settings(nil) })
+        listAnchor = anchor
         popover.contentViewController = NSHostingController(rootView: view)
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+    }
+    func popoverWillShow(_ notification: Notification) {
+        overlays.setListShown(true)
+    }
+    func popoverDidShow(_ notification: Notification) {
+        if let listAnchor { listDismissal.start(popover, anchor: listAnchor) }
+    }
+    func popoverDidClose(_ notification: Notification) {
+        listDismissal.stop()
+        listAnchor = nil
+        overlays.setListShown(false)
     }
     private func window<V: View>(_ id: String, title: String, restore: Bool, content: V) {
         popover.performClose(nil)
@@ -226,7 +248,9 @@ import Carbon
         switch command {
         case .search: search()
         case .settings(let page): settings(page)
-        case .strip: overlays.showStrip()
+        case .strip:
+            if popover.isShown { popover.performClose(nil) }
+            overlays.showStrip()
         case .menu: if let b = item.button, item.isVisible { list(from: b) } else { overlays.openNotchMenu() }
         case .presentation: model.set(\.presentation, !model.prefs.presentation)
         case .rename:

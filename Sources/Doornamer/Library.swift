@@ -11,7 +11,7 @@ struct Preferences: Codable {
     var switchTag = true
     var tagPosition = "中央"
     var hover = true
-    var hoverDelay = 450
+    var hoverDelay = 150
     var tagMillis = 1000
     var dockBadges = true
     var notch = "关闭"
