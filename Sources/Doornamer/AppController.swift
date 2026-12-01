@@ -131,7 +131,7 @@ import Carbon
     private func drawStatus() {
         guard let b = item.button else { return }
         guard let s = model.active else { b.title = "doornamer"; b.image = nil; b.toolTip = "尚未读取到桌面"; return }
-        let style = model.style(s), badge = model.remoteBadges
+        let style = model.style(s)
         let mark = NSHostingView(rootView: SpaceMark(style: style, number: s.number, size: 18))
         mark.frame = NSRect(x: 0, y: 0, width: 18, height: 18)
         if let rep = mark.bitmapImageRepForCachingDisplay(in: mark.bounds) {
@@ -139,7 +139,7 @@ import Carbon
             let img = NSImage(size: mark.frame.size); img.addRepresentation(rep)
             b.image = img; b.imagePosition = .imageLeading
         }
-        b.title = " " + String(style.name.prefix(22)) + (badge > 0 ? "  ●\(badge)" : "")
+        b.title = style.menuBarTitle
         b.toolTip = "\(style.name) · doornamer"
         b.setAccessibilityLabel(b.toolTip)
     }

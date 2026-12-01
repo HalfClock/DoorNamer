@@ -150,14 +150,13 @@ final class DesktopTests: XCTestCase {
         XCTAssertEqual(m.style(replacement[0]).name, "桌面 1")
     }
 
-    func testBadgesCountBackgroundApplicationsOnlyOnce() {
-        let m = model()
-        let here = AppEntry(id: 101, name: "本地", windows: [1], badge: 4)
-        let remote = AppEntry(id: 102, name: "远端", windows: [2], badge: 3)
-        let visible = AppEntry(id: 103, name: "副屏", windows: [3], badge: 7)
-        m.apply(apps: [1: [here], 3: [visible], 2: [remote, here], 4: [remote, visible]])
-        XCTAssertEqual(m.remoteBadges, 3)
-        m.set(\.dockBadges, false); XCTAssertEqual(m.remoteBadges, 0)
+    func testMenuBarShowsOnlyTheNameWhenAnotherDesktopHasBadges() {
+        let m = model(), current = fixture()[0]
+        m.edit(current, profile: .init(name: "跨 Device Cost Model"))
+        let remote = AppEntry(id: 102, name: "后台应用", windows: [2], badge: 2)
+        m.apply(apps: [2: [remote]])
+        XCTAssertEqual(m.style(current).menuBarTitle, " 跨 Device Cost Model")
+        XCTAssertEqual(m.apps[2]?.first?.badge, 2)
     }
 
     func testIdleAndSleepPauseAccounting() {

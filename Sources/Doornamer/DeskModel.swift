@@ -171,15 +171,6 @@ import SwiftUI
         }
         return seconds
     }
-    var remoteBadges: Int {
-        guard prefs.dockBadges else { return 0 }
-        let local = Set(spaces.filter(\.current).flatMap { apps[$0.id] ?? [] }.map(\.id))
-        var remote: [pid_t: Int] = [:]
-        for (space, apps) in apps where space != active?.id {
-            for app in apps where !local.contains(app.id) { remote[app.id] = app.badge }
-        }
-        return remote.values.reduce(0, +)
-    }
     func exportCSV() {
         flush(); save()
         let panel = NSSavePanel()

@@ -58,6 +58,7 @@ struct Profile: Codable, Equatable {
 }
 
 struct Style: Equatable {
+    var menuBarTitle: String { " " + String(name.prefix(22)) }
     let name: String
     let icon: Profile
     let color: TileColor
