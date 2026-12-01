@@ -78,7 +78,7 @@ swift test -j 3
 ./dist/doornamer.app/Contents/MacOS/doornamer --diagnose
 ```
 
-自动化测试使用虚构的桌面拓扑和临时配置文件。测试覆盖桌面重排与重启、全屏和多显示器编号、上下排列屏幕的坐标、按应用搜索、切换回退、演示模式、菜单栏名称与应用角标、跨午夜与夏令时统计、配置迁移、CSV 和离屏界面布局。测试窗口不会显示。设置 `DOORNAMER_MENU_PREVIEW=/绝对路径/menu.png` 可在测试时保存模拟数据的菜单预览。
+大部分测试使用虚构的桌面拓扑和临时配置文件。有两个或更多桌面时，另有一项测试用隐藏的标签窗口验证实际空间归属。测试覆盖桌面重排与重启、全屏和多显示器编号、上下排列屏幕的坐标、按应用搜索、切换回退、演示模式、菜单栏名称与应用角标、跨午夜与夏令时统计、配置迁移、CSV 和离屏界面布局。测试窗口不会显示。设置 `DOORNAMER_MENU_PREVIEW=/绝对路径/menu.png` 可在测试时保存模拟数据的菜单预览。
 
 只读诊断输出显示器、桌面、全屏空间和已匹配到应用的空间数量，随即退出。本机 macOS 15.6（Apple Silicon）已完成构建、离屏测试和双屏只读检查。
 
@@ -94,7 +94,7 @@ swift test -j 3
 | --- | --- |
 | Sources/Doornamer/Desktop.swift、Library.swift | 桌面标识、名称与外观、偏好和本地记录 |
 | Sources/Doornamer/DeskModel.swift | 状态同步、切换历史、时长统计 |
-| Sources/Doornamer/MacSpaces.swift | 只读 SkyLight 拓扑、窗口归属、辅助功能查询 |
+| Sources/Doornamer/MacSpaces.swift | 读取桌面拓扑和窗口归属、将标签窗口加入对应显示器的空间、辅助功能查询 |
 | Sources/Doornamer/MissionControl.swift、SwitchRoute.swift | 调度中心布局、桌面切换、窗口移动 |
 | Sources/Doornamer/Views.swift、Settings.swift、Overlays.swift | 菜单、搜索、编辑器、设置和标签 |
 | Sources/Doornamer/AppController.swift、Hotkeys.swift | 应用生命周期、菜单栏、全局快捷键和 URL 命令 |

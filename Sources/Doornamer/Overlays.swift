@@ -45,6 +45,7 @@ private struct LabelBadge: View, Equatable {
     var notchVisibility: ((Bool) -> Void)?
     private let tag = PassivePanel(), strip = PassivePanel(clickable: true), notch = PassivePanel(clickable: true)
     private var labels: [UInt64: PassivePanel] = [:]
+    private var lastLabelSpaces: [Space] = []
     private var labelContents: [UInt64: LabelBadge] = [:]
     private var notchToken = ""
     private var lastPresentation = false
@@ -295,13 +296,15 @@ private struct LabelBadge: View, Equatable {
         desktopTargets = rows.values.flatMap { $0.compactMap { $0 } }
         refreshWindowTargets()
         var keep: Set<UInt64> = []
-        var toShow: [PassivePanel] = []
-        let groups = Dictionary(grouping: model.spaces, by: \.display)
+        var toRegister: [(panel: PassivePanel, spaces: [UInt64])] = []
+        let layoutChanged = model.spaces != lastLabelSpaces
+        lastLabelSpaces = model.spaces
+        let groups = Dictionary(grouping: model.spaces, by: \.display).mapValues { $0.map(\.id) }
         for space in model.spaces where space.number != nil {
             let custom = model.library.profiles[space.key]?.hasCustomName == true
             guard custom || prefs.labelUnnamed, let screen = NSScreen.forSpace(space),
                   let screenID = screen.displayID, let tiles = rows[screenID],
-                  tiles.count == groups[space.display]?.count, tiles.indices.contains(space.slot),
+                  let displaySpaces = groups[space.display], tiles.count == displaySpaces.count, tiles.indices.contains(space.slot),
                   let ax = tiles[space.slot] else { continue }
             let rect = MissionControl.cocoaFrame(ax, primaryHeight: primary.frame.height)
             let style = model.style(space)
@@ -323,12 +326,17 @@ private struct LabelBadge: View, Equatable {
             } else if panel.frame != frame {
                 panel.setFrame(frame, display: true, animate: false)
             }
-            if !panel.isVisible { toShow.append(panel) }
+            if !panel.isVisible || layoutChanged {
+                toRegister.append((panel, displaySpaces))
+            }
         }
         for (key, panel) in labels where !keep.contains(key) && panel.isVisible {
             panel.orderOut(nil)
         }
-        for panel in toShow { panel.orderFrontRegardless() }
+        for (panel, spaces) in toRegister {
+            if !panel.isVisible { panel.orderFrontRegardless() }
+            model.system.joinSpaces(spaces, for: panel)
+        }
         labelExpiry?.cancel()
         if !keep.isEmpty {
             let expiry = DispatchWorkItem { [weak self] in

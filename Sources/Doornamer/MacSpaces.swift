@@ -1,11 +1,12 @@
 import AppKit
 import ApplicationServices
 
-/// Only reads workspace topology and window membership. Resolve optional symbols at runtime.
+/// Resolve optional SkyLight functions at runtime. Only our own panels can acquire extra spaces.
 final class MacSpaces {
     private typealias Connection = @convention(c) () -> Int32
     private typealias CopyDisplays = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private typealias CopyMembership = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias AddWindowsToSpaces = @convention(c) (Int32, CFArray, CFArray) -> Void
     private typealias CopyDisplay = @convention(c) (Int32) -> Unmanaged<CFString>?
     private let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
     private func symbol<T>(_ name: String, _: T.Type) -> T? {
@@ -15,6 +16,7 @@ final class MacSpaces {
     private lazy var connection = symbol("SLSMainConnectionID", Connection.self)?() ?? 0
     private lazy var displays = symbol("SLSCopyManagedDisplaySpaces", CopyDisplays.self)
     private lazy var membership = symbol("SLSCopySpacesForWindows", CopyMembership.self)
+    private lazy var addWindowsToSpaces = symbol("SLSAddWindowsToSpaces", AddWindowsToSpaces.self)
     private lazy var activeDisplay = symbol("SLSCopyActiveMenuBarDisplayIdentifier", CopyDisplay.self)
 
     func snapshot() -> [Space] {
@@ -28,6 +30,18 @@ final class MacSpaces {
     func spaces(of window: UInt32) -> [UInt64] {
         let ids = [NSNumber(value: window)] as CFArray
         return membership?(connection, 7, ids)?.takeRetainedValue() as? [UInt64] ?? []
+    }
+
+    // A panel first ordered inside Mission Control can be registered only on the
+    // opening desktop even when AppKit reports .canJoinAllSpaces and isVisible.
+    @MainActor func joinSpaces(_ spaces: [UInt64], for panel: NSPanel) {
+        guard let window = UInt32(exactly: panel.windowNumber), window != 0,
+              let addWindowsToSpaces, membership != nil else { return }
+        let joined = Set(self.spaces(of: window))
+        let missing = spaces.filter { !joined.contains($0) }
+        guard !missing.isEmpty else { return }
+        addWindowsToSpaces(connection, [NSNumber(value: window)] as CFArray,
+                           missing.map { NSNumber(value: $0) } as CFArray)
     }
 
     func applications(badges: Bool) -> [UInt64: [AppEntry]] {

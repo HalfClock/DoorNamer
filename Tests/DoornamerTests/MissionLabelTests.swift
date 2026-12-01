@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Doornamer
 
@@ -16,6 +17,30 @@ final class MissionLabelTests: XCTestCase {
         session.enter(at: 0)
         XCTAssertEqual(read(row, at: 0), row)
         XCTAssertEqual(read(row, at: 0.18), row)
+    }
+
+    @MainActor func testLabelPanelCanJoinOtherDesktopsWithoutShowingOrSwitching() throws {
+        let system = MacSpaces()
+        let spaces = system.snapshot()
+        let groups = Dictionary(grouping: spaces, by: \.display)
+        guard let group = groups.values.first(where: { $0.compactMap(\.number).count >= 2 }),
+              let screen = NSScreen.forSpace(group[0]) else {
+            throw XCTSkip("Requires two desktops on one display.")
+        }
+        let rect = CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 72, height: 21)
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        // Start without automatic all-Spaces membership, as on an affected desktop.
+        panel.collectionBehavior = [.stationary, .fullScreenAuxiliary, .ignoresCycle]
+        let window = try XCTUnwrap(UInt32(exactly: panel.windowNumber))
+        let target = Set(group.map(\.id))
+        let original = Set(system.spaces(of: window))
+        XCTAssertFalse(target.isSubset(of: original))
+        for _ in 0..<2 {
+            system.joinSpaces(group.map(\.id), for: panel)
+            XCTAssertEqual(Set(system.spaces(of: window)), original.union(target))
+            XCTAssertFalse(panel.isVisible)
+        }
     }
 
     func testPlainSelectionCommitsOnReleaseForDesktopAndWindow() {
