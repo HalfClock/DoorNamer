@@ -8,15 +8,21 @@
 
 ## 界面预览
 
-以下截图使用示例桌面和使用时长。
+### 打开桌面列表和搜索
 
-| 菜单栏桌面列表 | 桌面名称与外观 |
+点击 macOS 菜单栏中的当前桌面名（图中是「开发」），再点列表右上角蓝框中的放大镜。也可以直接按默认快捷键 **Control + Option + 空格** 打开「搜索桌面」。
+
+| 从菜单栏打开 | 搜索桌面 |
 | :--- | :--- |
-| <img src="docs/screenshots/desktop-list.png" width="365" alt="菜单栏列表显示开发、阅读、设计和收件箱四个桌面，以及各自的应用、快捷键和使用时长"> | <img src="docs/screenshots/rename.png" width="420" alt="将桌面 1 命名为开发，设置青色终端图标和直达快捷键"> |
+| <img src="docs/screenshots/desktop-list.png" width="425" alt="菜单栏中的「开发」下方展开桌面列表，蓝框标出右上角的放大镜"> | <img src="docs/screenshots/desktop-search.png" width="470" alt="搜索桌面窗口含搜索框与示例桌面列表，开发为当前选中的搜索结果"> |
 
-将指针停在屏幕顶部中央即可展开桌面条，点击名称可切换桌面，点击图标可切到对应应用。
+输入桌面名、编号或应用名，用 ↑、↓ 选择，按 Return 跳转。图中桌面和使用时长均为示例。
 
-<img src="docs/screenshots/desktop-strip.png" width="460" alt="顶部桌面条并排显示四个桌面与应用，蓝框标出当前的开发桌面">
+### 改名与顶部桌面条
+
+| 点击桌面列表中某一行右侧的铅笔 | 将指针停在屏幕顶部中央 |
+| :--- | :--- |
+| <img src="docs/screenshots/rename.png" width="420" alt="桌面名称与外观编辑器，可修改名称、图标、颜色与直达快捷键"> | <img src="docs/screenshots/desktop-strip.png" width="460" alt="顶部桌面条并排显示桌面和应用，点击名称切换桌面，点击图标切到应用"> |
 
 ## 构建和运行
 
