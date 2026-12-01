@@ -42,7 +42,7 @@ jobs:
             echo "Tag $REF_NAME does not match the app version $version" >&2
             exit 1
           fi
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/doornamer"
+          lipo "$app/Contents/MacOS/doornamer" -verify_arch arm64 x86_64
           codesign --verify --strict --all-architectures "$app"
           cp "docs/releases/v$version.md" dist/release-notes.md
           cd dist
