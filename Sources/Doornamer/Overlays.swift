@@ -1,0 +1,229 @@
+import AppKit
+import SwiftUI
+
+private final class PassivePanel: NSPanel {
+    init(clickable: Bool = false) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false; backgroundColor = .clear; hasShadow = false
+        ignoresMouseEvents = !clickable; hidesOnDeactivate = false; isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        level = .init(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        animationBehavior = .none
+    }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    func display<V: View>(_ view: V, at frame: CGRect) {
+        contentView = NSHostingView(rootView: view)
+        setFrame(frame, display: true)
+        orderFrontRegardless()
+    }
+}
+
+private struct LabelBadge: View {
+    let text: String
+    let style: Style
+    let number: Int?
+    let size: CGFloat
+    var icon = true
+    var body: some View {
+        HStack(spacing: 4) {
+            if icon { SpaceMark(style: style, number: number, size: size * 1.35) }
+            if !text.isEmpty { Text(text).font(.system(size: size, weight: .semibold)).lineLimit(1) }
+        }.padding(.horizontal, 7).frame(maxHeight: .infinity)
+        .foregroundStyle(.white).background(Color.black.opacity(0.92), in: RoundedRectangle(cornerRadius: 5))
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+@MainActor final class Overlays {
+    let model: DeskModel
+    var go: ((Space, AppEntry?) -> Void)?
+    var openList: ((NSView) -> Void)?
+    var notchVisibility: ((Bool) -> Void)?
+    private let tag = PassivePanel(), strip = PassivePanel(clickable: true), notch = PassivePanel(clickable: true)
+    private var labels: [UInt64: PassivePanel] = [:]
+    private var labelTokens: [UInt64: String] = [:]
+    private var notchToken = ""
+    private var lastPresentation = false
+    private var notchShown = false
+    var statusObscured: (() -> Bool)?
+    private var tagTimeout: DispatchWorkItem?
+    private var hoverJob: DispatchWorkItem?
+    private var hoverStart: String?
+    private var stripGrace = Date.distantPast
+    private var edgeMonitor: Any?, localMonitor: Any?
+    private var timer: Timer?
+    private var missionVisible = false
+    private var stripDisplay: NSScreen?
+    private var quiet = false
+
+    init(_ model: DeskModel) { self.model = model }
+
+    func openNotchMenu() {
+        if notch.isVisible, let view = notch.contentView { openList?(view) }
+    }
+    func start() {
+        edgeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.pointer() }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.pointer(); return e }
+        schedule(0.32)
+    }
+    private func schedule(_ delay: TimeInterval) {
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: UInt32.max)!)
+                if !self.quiet && (self.missionVisible || idle < 2.5) { self.scan() }
+                self.schedule(self.missionVisible ? 0.065 : 0.32)
+            }
+        }
+    }
+    func suspend(_ value: Bool) {
+        quiet = value
+        if value { hideLabels(); strip.orderOut(nil); tag.orderOut(nil); notch.orderOut(nil); missionVisible = false }
+        else { update() }
+    }
+    func update() {
+        guard !quiet else { return }
+        // Profile or presentation changes invalidate all visible text immediately.
+        labelTokens.removeAll(); notchToken = ""
+        if lastPresentation != model.prefs.presentation || !model.prefs.switchTag { tag.orderOut(nil) }
+        lastPresentation = model.prefs.presentation
+        if strip.isVisible, let screen = stripDisplay { showStrip(on: screen) }
+        if missionVisible { scan() } else { updateNotch() }
+    }
+    private func hideLabels() {
+        labels.values.forEach { $0.orderOut(nil) }; labels.removeAll(); labelTokens.removeAll()
+    }
+    private func scan() {
+        guard model.access else { hideLabels(); missionVisible = false; updateNotch(); return }
+        let rows = MissionControl.rows()
+        let wasVisible = missionVisible
+        missionVisible = !rows.isEmpty
+        if wasVisible != missionVisible { updateNotch() }
+        guard missionVisible else {
+            if !labels.isEmpty { hideLabels() }
+            return
+        }
+        strip.orderOut(nil); tag.orderOut(nil)
+        let prefs = model.prefs
+        guard prefs.missionLabels, !prefs.presentation, let primary = NSScreen.screens.first else { hideLabels(); return }
+        var keep: Set<UInt64> = []
+        for space in model.spaces where space.number != nil {
+            let custom = model.library.profiles[space.key]?.hasCustomName == true
+            guard custom || prefs.labelUnnamed,
+                  let tile = MissionControl.tile(for: space, in: model.spaces, rows: rows),
+                  let ax = Accessibility.frame(tile), let screen = NSScreen.forSpace(space) else { continue }
+            let rect = MissionControl.cocoaFrame(ax, primaryHeight: primary.frame.height)
+            let style = model.style(space)
+            let title = custom && prefs.labelNumbers ? "\(space.number!) · \(style.name)" : style.name
+            let size = CGFloat(prefs.labelSize), height = ceil(size + 9)
+            let ideal = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width + size * 1.35 + 24
+            let width = min(max(44, rect.width), max(72, ceil(ideal)))
+            let y = rect.height < height * 1.6 ? rect.midY - height / 2 : (prefs.labelInside ? rect.minY + 3 : rect.minY - height)
+            let frame = CGRect(x: rect.midX - width/2, y: y + CGFloat(prefs.labelOffset), width: width, height: height).integral
+            guard screen.frame.intersects(frame) else { continue }
+            keep.insert(space.id)
+            let panel = labels[space.id] ?? PassivePanel()
+            labels[space.id] = panel
+            let token = "\(title)|\(size)|\(style.color.rawValue)"
+            if labelTokens[space.id] != token {
+                panel.display(LabelBadge(text: title, style: style, number: space.number, size: size), at: frame)
+                labelTokens[space.id] = token
+            } else if panel.frame != frame { panel.setFrame(frame, display: true) }
+        }
+        for key in Array(labels.keys) where !keep.contains(key) {
+            labels.removeValue(forKey: key)?.orderOut(nil); labelTokens.removeValue(forKey: key)
+        }
+    }
+    private func pointer() {
+        let p = NSEvent.mouseLocation
+        guard !quiet, let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }) else { return }
+        if strip.isVisible {
+            let region = strip.frame.insetBy(dx: -12, dy: -12)
+            if Date() > stripGrace && !region.contains(p) && p.y < screen.visibleFrame.maxY - 2 { strip.orderOut(nil) }
+            return
+        }
+        guard model.prefs.hover, !missionVisible, p.y >= screen.frame.maxY - 3 else {
+            hoverJob?.cancel(); hoverStart = nil; return
+        }
+        guard hoverStart != screen.localizedName || hoverJob == nil else { return }
+        hoverJob?.cancel(); hoverStart = screen.localizedName
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.missionVisible, self.model.prefs.hover,
+                  screen.frame.insetBy(dx: 0, dy: -1).contains(NSEvent.mouseLocation),
+                  NSEvent.mouseLocation.y >= screen.frame.maxY - 3 else { return }
+            self.showStrip(on: screen)
+        }
+        hoverJob = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(model.prefs.hoverDelay)/1000, execute: work)
+    }
+    func showStrip(on chosen: NSScreen? = nil) {
+        guard !quiet, let screen = chosen ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        stripDisplay = screen; hoverStart = nil; hoverJob = nil
+        let width = min(screen.visibleFrame.width - 20, max(235, CGFloat(model.spaces.count) * 116 + 40))
+        let content = ScrollView(.horizontal, showsIndicators: true) {
+            HStack(spacing: 4) {
+                ForEach(model.spaces) { space in
+                    let apps = self.model.apps[space.id] ?? []
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button { self.strip.orderOut(nil); self.go?(space, nil) } label: {
+                            HStack { SpaceMark(style: self.model.style(space), number: space.number, size: 20)
+                                Text(self.model.style(space).name).lineLimit(1) }
+                        }.buttonStyle(.plain)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            AppIcons(apps: apps) { app in self.strip.orderOut(nil); self.go?(space, app) }
+                        }
+                    }.padding(6).frame(width: 108, alignment: .leading)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(apps.contains { $0.badge > 0 } ? Color.red :
+                        (space.current ? Color.accentColor : .clear), lineWidth: 1))
+                }
+            }.padding(6)
+        }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        let frame = CGRect(x: screen.frame.midX - width/2, y: screen.visibleFrame.maxY - 78, width: width, height: 76)
+        strip.display(content, at: frame); stripGrace = Date().addingTimeInterval(0.45)
+    }
+    func notify(_ text: String, space: Space?, error: Bool = false) {
+        guard !quiet, let space = space ?? model.active, let screen = NSScreen.forSpace(space) ?? NSScreen.main else { return }
+        let name = error ? text : model.style(space).name
+        let width = min(screen.visibleFrame.width - 20, max(140, CGFloat(name.count) * 16 + 65))
+        let h: CGFloat = error ? 62 : 48, bounds = screen.visibleFrame
+        let y: CGFloat
+        switch model.prefs.tagPosition { case "顶部": y = bounds.maxY - h - 24
+        case "底部": y = bounds.minY + 24; default: y = bounds.midY - h/2 }
+        let view = HStack { if !error { SpaceMark(style: model.style(space), number: space.number) }
+            Text(name).font(.headline).lineLimit(3) }.padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        tag.display(view, at: CGRect(x: bounds.midX-width/2, y: y, width: width, height: h))
+        tagTimeout?.cancel()
+        let close = DispatchWorkItem { [weak self] in self?.tag.orderOut(nil) }
+        tagTimeout = close
+        DispatchQueue.main.asyncAfter(deadline: .now() + (error ? 3 : Double(model.prefs.tagMillis)/1000), execute: close)
+    }
+    func updateNotch() {
+        let pref = model.prefs
+        let fallback = pref.notchFallback && statusObscured?() == true
+        guard !missionVisible, pref.notch != "关闭" || fallback, let space = model.active, space.number != nil,
+              let screen = NSScreen.forSpace(space), screen.safeAreaInsets.top > 0,
+              let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
+            notch.orderOut(nil); notchToken = ""
+            if notchShown { notchShown = false; notchVisibility?(false) }; return
+        }
+        let style = model.style(space)
+        let name = pref.notchContent == "仅图标" ? "" : style.name
+        let size: CGFloat = 12, width = min(190, CGFloat(name.count) * 12 + (pref.notchContent == "仅名称" ? 14 : 38))
+        let frame = CGRect(x: pref.notch == "左侧" ? left.maxX - width : right.minX,
+                           y: left.minY, width: width, height: left.height)
+        let token = "\(space.key)|\(name)|\(frame)|\(pref.hideMenuWithNotch)|\(fallback)"
+        if token != notchToken {
+            let label = LabelBadge(text: name, style: style, number: space.number, size: size, icon: pref.notchContent != "仅名称")
+                .onTapGesture { if let v = self.notch.contentView { self.openList?(v) } }
+                .contextMenu {
+                    Button("桌面列表") { if let v = self.notch.contentView { self.openList?(v) } }
+                    Button("退出 doornamer") { NSApp.terminate(nil) }
+                }
+            notch.ignoresMouseEvents = !pref.hideMenuWithNotch && !fallback
+            notch.display(label, at: frame); notchToken = token
+        }
+        notchShown = true; notchVisibility?(pref.notch != "关闭" && pref.hideMenuWithNotch)
+    }
+}
